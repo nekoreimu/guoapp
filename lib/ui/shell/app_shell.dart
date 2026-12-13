@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -548,6 +549,10 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       child: stack,
     );
     final covered = _navigator?.canPop() ?? false;
+    final form = AppScope.formFactorOf(context);
+    // iPad 只复用手机的底部导航，各页面仍按平板布局渲染。
+    final iPad =
+        form == FormFactor.pad && defaultTargetPlatform == TargetPlatform.iOS;
     return PopScope(
       canPop:
           _exitWindow != null &&
@@ -557,14 +562,14 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _back();
       },
-      child: switch (AppScope.formFactorOf(context)) {
+      child: switch (iPad ? FormFactor.phone : form) {
         FormFactor.phone => ShellBars(
-          notifier: _barsShown,
+          notifier: iPad ? null : _barsShown,
           child: Scaffold(
             // V3 内容滑到悬浮深色胶囊底栏下（各 tab 底部已留白）。
-            extendBody: _v3Ui,
+            extendBody: _v3Ui && !iPad,
             body: NotificationListener<ScrollNotification>(
-              onNotification: _scrolled,
+              onNotification: iPad ? null : _scrolled,
               child: pages,
             ),
             bottomNavigationBar: ValueListenableBuilder<bool>(
@@ -574,7 +579,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
                 children: [
                   DockedPlaybackBar(
                     store: widget.store,
-                    bottomInset: covered || !shown,
+                    bottomInset: covered || (!iPad && !shown),
                   ),
                   if (!covered)
                     HideOnScroll(
