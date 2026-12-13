@@ -83,35 +83,6 @@ jobs:
           fi
           sha=$(git rev-parse HEAD)
           short_sha=$(git rev-parse --short=7 HEAD)
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && {
-            [ "$INPUT_PLATFORMS" = "windows" ] ||
-            [ "$GITHUB_REF" != "refs/heads/main" ];
-          }; then
-            if [ "$GITHUB_REF" != "refs/heads/main" ] &&
-              [ "$INPUT_PLATFORMS" != "windows" ] &&
-              [ "$INPUT_PLATFORMS" != "all" ]; then
-              echo "功能分支仅支持 Windows 构建；请将构建平台设为 windows（当前：$INPUT_PLATFORMS）。" >&2
-              exit 1
-            fi
-            # GitHub 表单默认值为 all；功能分支只允许 Windows，因此将默认值收敛为 Windows CI。
-            build_date=$(TZ=Asia/Shanghai date +%Y%m%d)
-            echo "should_build=true" >> "$GITHUB_OUTPUT"
-            echo "release_type=pre-release" >> "$GITHUB_OUTPUT"
-            echo "version=$version" >> "$GITHUB_OUTPUT"
-            echo "tag=" >> "$GITHUB_OUTPUT"
-            echo "suffix=-ci.${build_date}.${short_sha}" >> "$GITHUB_OUTPUT"
-            echo "channel=windows CI · ${build_date} · ${short_sha}" >> "$GITHUB_OUTPUT"
-            echo "sha=$sha" >> "$GITHUB_OUTPUT"
-            echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
-            echo "build_date=$build_date" >> "$GITHUB_OUTPUT"
-            echo "ios_build_number=" >> "$GITHUB_OUTPUT"
-            echo "platforms=windows" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "只能从 main 分支发布；功能分支仅允许手动 Windows 构建，当前为 $GITHUB_REF。" >&2
-            exit 1
-          fi
           if [ "$EVENT_NAME" = "schedule" ]; then
             release_type="pre-release"
             platforms="all"
@@ -120,10 +91,31 @@ jobs:
             platforms="${INPUT_PLATFORMS:-all}"
           fi
           case "$platforms" in
-            all|android-mobile) ;;
+            all|android-mobile|windows) ;;
             *) echo "不支持的 platforms：$platforms" >&2; exit 1 ;;
           esac
           echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && {
+            [ "$platforms" = "windows" ] ||
+            [ "$GITHUB_REF" != "refs/heads/main" ];
+          }; then
+            build_date=$(TZ=Asia/Shanghai date +%Y%m%d)
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "release_type=ci" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "suffix=-ci.${build_date}.${short_sha}" >> "$GITHUB_OUTPUT"
+            echo "channel=$platforms CI · ${build_date} · ${short_sha}" >> "$GITHUB_OUTPUT"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+            echo "build_date=$build_date" >> "$GITHUB_OUTPUT"
+            echo "ios_build_number=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "只能从 main 分支发布，当前为 $GITHUB_REF。" >&2
+            exit 1
+          fi
           if [ "$release_type" = "pre-release" ]; then
             if [ "$EVENT_NAME" = "schedule" ]; then
               last_sha=$(gh release view app-pre-release --json body --jq '.body' 2>/dev/null | sed -n 's/.*<!-- pre-release-sha:\([0-9a-f]\{40\}\) -->.*/\1/p' | head -n1 || true)
@@ -311,6 +303,7 @@ jobs:
           sudo docker image prune -af >/dev/null 2>&1 || true
           echo "清理后："; df -h /
       - name: Configure Android signing
+        if: github.ref == 'refs/heads/main'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
@@ -328,9 +321,9 @@ jobs:
             python scripts/build_android.py
           fi
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.SIGNING_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.ref == 'refs/heads/main' && secrets.SIGNING_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.SIGNING_KEY_PASSWORD || '' }}
       - name: 校验 APK 签名证书
         shell: bash
         env:
@@ -339,7 +332,7 @@ jobs:
         run: |
           set -euo pipefail
           expected=$(printf '%s' "$CERT_SHA256" | tr -d ': ' | tr '[:upper:]' '[:lower:]')
-          if [ -z "$expected" ]; then
+          if [ "$GITHUB_REF" = "refs/heads/main" ] && [ -z "$expected" ]; then
             echo "未设置仓库变量 $CERT_VARIABLE，无法确认发布证书。" >&2
             exit 1
           fi
@@ -358,6 +351,10 @@ jobs:
               exit 1
             fi
             printf '%s\n' "$output" | sed '/^WARNING: META-INF\/.* not protected by signature\./d'
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "CI 测试包已通过 APK 签名验证，仅供测试。"
+              continue
+            fi
             for scheme in "v1 scheme (JAR signing)" "v2 scheme (APK Signature Scheme v2)" "v3 scheme (APK Signature Scheme v3)"; do
               if ! printf '%s\n' "$output" | grep -F "Verified using ${scheme}: true" >/dev/null; then
                 echo "APK 缺少 ${scheme} 签名，已终止。" >&2
@@ -576,6 +573,8 @@ jobs:
     # rerun-runner-cancel.yml 自动重跑恢复，不发缺平台的半套包。
     if: >-
       ${{ !cancelled()
+      && github.ref == 'refs/heads/main'
+      && needs.prepare.outputs.tag != ''
       && needs.prepare.outputs.should_build == 'true'
       && needs.prepare.outputs.platforms != 'windows'
       && needs.analyze.result == 'success'
