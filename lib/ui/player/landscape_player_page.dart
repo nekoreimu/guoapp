@@ -26,6 +26,7 @@ import 'episode_grid.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
+import '../widgets/comment_list.dart';
 import 'player_home_button.dart';
 import 'player_lock.dart';
 import 'player_season_strip.dart';
@@ -765,6 +766,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 size: 22,
                 extent: 44,
               ),
+              if (supportsEpisodeComments(session))
+                _icon(
+                  Icons.chat_bubble_outline_rounded,
+                  tr('本集评论'),
+                  () => _sheet((_) => EpisodeCommentsSheet(session)),
+                ),
               if (widget.onMiniWindow case final onMiniWindow?)
                 _icon(
                   Icons.picture_in_picture_alt_rounded,
@@ -946,8 +953,13 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 showClock: preferences.showClock,
               ),
               const SizedBox(width: 4),
-              // 弹幕/设置/选集统一在底胶囊，顶栏右侧只留小窗与锁定，
-              // 与竖屏/小窗顶栏同序。
+              // 评论、小窗、锁定与竖屏顶栏同序。
+              if (supportsEpisodeComments(session))
+                _icon(
+                  Icons.chat_bubble_outline_rounded,
+                  tr('本集评论'),
+                  () => _sheet((_) => EpisodeCommentsSheet(session)),
+                ),
               if (widget.onMiniWindow case final onMiniWindow?)
                 _icon(
                   Icons.picture_in_picture_alt_rounded,

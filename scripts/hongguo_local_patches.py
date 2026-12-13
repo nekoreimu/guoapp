@@ -7,6 +7,7 @@ sync_hongguo_module.py 从上游 APK 切出 main.js 后调用 apply()；
 同等功能（标记已存在），对应补丁自动跳过。
 
 当前补丁：
+- 剧评和单集评论：scripts/hongguo_comments_patch.js，复用现有评论请求。
 - 真1080：单集模型只下发 720 时，用 fallback_api 按
   definition=4 + codec_type=1 直取 1920×1080（退 codec 3 / definition 7）。
 - 账号同步：scripts/hongguo_account_patch.js 整段注入 main.js 并导出
@@ -145,6 +146,25 @@ def _apply_account(code: str) -> str:
     return code.replace(export_anchor, "  restoreCatalogState,\n  account,\n};")
 
 
+def _apply_comments(code: str) -> str:
+    patch = Path(__file__).with_name("hongguo_comments_patch.js").read_text(encoding="utf-8").rstrip()
+    if patch in code and "  comments,\n  danmakuIds," in code:
+        return code
+    if "function comments(" in code or "function commentOffset(" in code:
+        raise SystemExit("上游已有评论实现，请检查本地评论补丁")
+    anchor = "function danmaku(seriesId, videoId, start, duration) {"
+    for old, new in [
+        ('headers["Comment-Source"] = "601";', 'headers["Comment-Source"] = String(payload.comment_source);'),
+        ('headers["Server-Channel"] = "1000";', 'headers["Server-Channel"] = String(payload.server_channel);'),
+        (anchor, patch + "\n\n" + anchor),
+        ("  danmakuIds,\n", "  comments,\n  danmakuIds,\n"),
+    ]:
+        if code.count(old) != 1:
+            raise SystemExit("评论补丁锚点不匹配，请检查上游改动：" + old.strip())
+        code = code.replace(old, new)
+    return code
+
+
 def apply(code: str) -> str:
     """对上游切出的 main.js 重放本地补丁；已含补丁则原样返回。"""
     if MARKER not in code:
@@ -155,16 +175,18 @@ def apply(code: str) -> str:
                     "请更新 scripts/hongguo_local_patches.py 后再同步：\n" + old[:120]
                 )
             code = code.replace(old, new)
-    return _apply_account(code)
+    return _apply_comments(_apply_account(code))
 
 
 def apply_manifest(manifest: str) -> str:
-    """给上游 manifest 补 account 能力；已含则原样返回。"""
+    """声明账号与评论能力，兼容不认识 comments 能力名的旧客户端。"""
     data = json.loads(manifest)
     capabilities = data.get("capabilities")
     if not isinstance(capabilities, list):
         raise SystemExit("上游 manifest capabilities 结构已变，请更新本地补丁后再同步")
-    if "account" in capabilities:
+    if "account" in capabilities and data.get("comments") is True:
         return manifest
-    capabilities.append("account")
+    if "account" not in capabilities:
+        capabilities.append("account")
+    data["comments"] = True
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"

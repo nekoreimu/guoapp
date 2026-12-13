@@ -23,6 +23,7 @@ import 'episode_grid.dart';
 import 'fade_presence.dart';
 import 'mini_player.dart';
 import 'playback_sheets.dart';
+import '../widgets/comment_list.dart';
 import 'playback_handle.dart';
 import 'player_home_button.dart';
 import 'player_controls.dart';
@@ -1273,6 +1274,14 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               ? V3.switchOn
               : Theme.of(context).colorScheme.primaryFixedDim,
         ),
+        if (supportsEpisodeComments(session))
+          PlayerControlIcon(
+            icon: Icons.chat_bubble_outline_rounded,
+            label: tr('本集评论'),
+            onPressed: () => _sheet((_) => EpisodeCommentsSheet(session)),
+            size: 44,
+            circled: _v3,
+          ),
         if (widget.onMiniWindow case final onMiniWindow?)
           PlayerControlIcon(
             icon: Icons.picture_in_picture_alt_rounded,

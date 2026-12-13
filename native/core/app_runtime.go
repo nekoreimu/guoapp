@@ -100,6 +100,7 @@ type nativeInput struct {
 	Index           int                     `json:"index"`
 	Quality         int                     `json:"quality"`
 	Session         string                  `json:"session"`
+	Cursor          string                  `json:"cursor"`
 	Sequence        int64                   `json:"sequence"`
 	Force           bool                    `json:"force"`
 	Bundled         bool                    `json:"bundled"`
@@ -470,14 +471,14 @@ func nativeDispatch(input nativeInput) (any, error) {
 		duration = 10 * time.Minute
 	} else if input.Action == "cacheDownloadDanmaku" {
 		duration = 2 * time.Minute
-	} else if input.Action == "danmaku" {
+	} else if input.Action == "danmaku" || input.Action == "comments" {
 		duration = 10 * time.Second
 	} else if input.Action == "preload" {
 		duration = 15 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
-	if input.Action == "danmaku" || input.Action == "preload" || input.Session != "" && (input.Action == "catalog" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata") {
+	if input.Action == "danmaku" || input.Action == "comments" || input.Action == "preload" || input.Session != "" && (input.Action == "catalog" || input.Action == "categories" || input.Action == "suggestions" || input.Action == "recommendations" || input.Action == "metadata") {
 		work, finish, err := engine.beginRead(ctx, input)
 		if err != nil {
 			return nil, err
@@ -675,6 +676,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.prepareCover(ctx, input.Drama)
 	case "detail":
 		return engine.nativeDetail(ctx, input.Drama)
+	case "comments":
+		return engine.nativeComments(ctx, input)
 	case "seasons":
 		return engine.nativeSeasons(ctx, input.Drama)
 	case "metadata":

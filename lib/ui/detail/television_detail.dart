@@ -82,6 +82,7 @@ class TelevisionDetail extends StatefulWidget {
     required this.onEpisode,
     required this.onSeason,
     required this.onLine,
+    this.onRating,
     required this.onDescription,
     this.onOtherFollows,
   });
@@ -92,6 +93,7 @@ class TelevisionDetail extends StatefulWidget {
   final ValueChanged<int> onEpisode;
   final ValueChanged<DramaSeason> onSeason;
   final ValueChanged<String> onLine;
+  final VoidCallback? onRating;
   final VoidCallback onDescription;
   final VoidCallback? onOtherFollows;
 
@@ -137,6 +139,7 @@ class TelevisionDetailState extends State<TelevisionDetail> {
   int get _maxTop => math.max(0, _rows - 2);
   int get _actionCount =>
       2 +
+      (widget.onRating == null ? 0 : 1) +
       (widget.onOtherFollows == null ? 0 : 1) +
       (_details.drama.description.isEmpty ? 0 : 1);
 
@@ -837,6 +840,15 @@ class TelevisionDetailState extends State<TelevisionDetail> {
         false,
         _toggleFollow,
       ),
+      if (widget.onRating case final onRating?)
+        (
+          Icons.star_outline_rounded,
+          tr('剧评'),
+          FontWeight.w500,
+          20.0,
+          false,
+          onRating,
+        ),
       if (widget.onOtherFollows case final onOtherFollows?)
         (
           Icons.group_add_outlined,
@@ -860,36 +872,40 @@ class TelevisionDetailState extends State<TelevisionDetail> {
 
   Widget _actions() {
     final buttons = _actionItems;
-    return Row(
-      spacing: 12,
-      children: [
-        for (final (index, (icon, label, weight, padding, primary, _))
-            in buttons.indexed)
-          Builder(
-            builder: (context) {
-              final focused = _focused(_Row.actions) && _action == index;
-              final color = primary ? V3.onPillWhite : V3.textPrimary;
-              return _Surface(
-                focused: focused,
-                scale: 1.06,
-                color: primary ? V3.pillWhite : V3.glassCard,
-                focusBorder: primary ? V3.onPillWhite : Colors.white,
-                radius: 23,
-                height: 46,
-                padding: padding,
-                onTap: () => _tap(_Row.actions, index),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 8,
-                  children: [
-                    Icon(icon, size: 19, color: color),
-                    Text(label, style: _text(16, 22, color, weight)),
-                  ],
-                ),
-              );
-            },
-          ),
-      ],
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: Row(
+        spacing: 12,
+        children: [
+          for (final (index, (icon, label, weight, padding, primary, _))
+              in buttons.indexed)
+            Builder(
+              builder: (context) {
+                final focused = _focused(_Row.actions) && _action == index;
+                final color = primary ? V3.onPillWhite : V3.textPrimary;
+                return _Surface(
+                  focused: focused,
+                  scale: 1.06,
+                  color: primary ? V3.pillWhite : V3.glassCard,
+                  focusBorder: primary ? V3.onPillWhite : Colors.white,
+                  radius: 23,
+                  height: 46,
+                  padding: padding,
+                  onTap: () => _tap(_Row.actions, index),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    spacing: 8,
+                    children: [
+                      Icon(icon, size: 19, color: color),
+                      Text(label, style: _text(16, 22, color, weight)),
+                    ],
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
     );
   }
 

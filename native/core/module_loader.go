@@ -38,6 +38,7 @@ var moduleCapabilityTypes = map[string][]reflect.Type{
 	"account":         {reflect.TypeFor[AccountProvider]()},
 	"suggestions":     {reflect.TypeFor[Suggester]()},
 	"recommendations": {reflect.TypeFor[Recommender]()},
+	"comments":        {reflect.TypeFor[CommentProvider]()},
 	"danmaku":         {reflect.TypeFor[DanmakuProvider]()},
 	"devices":         {reflect.TypeFor[DeviceProvider]()},
 	"rankings":        {reflect.TypeFor[Ranker]()},
@@ -65,6 +66,7 @@ type ModuleManifest struct {
 	Hosts             []string            `json:"hosts"`
 	DynamicHosts      *ModuleDynamicHosts `json:"dynamicHosts,omitempty"`
 	Capabilities      []string            `json:"capabilities"`
+	Comments          bool                `json:"comments,omitempty"`
 	Adult             *bool               `json:"adult"`
 	RequiresLogin     bool                `json:"requiresLogin"`
 	AllowEmptyCatalog bool                `json:"allowEmptyCatalog"`
@@ -198,6 +200,10 @@ func parseModuleManifest(raw []byte) (ModuleManifest, map[reflect.Type]bool, err
 	}
 	if err := validateDynamicHosts(&manifest); err != nil {
 		return manifest, nil, err
+	}
+	// Older API 1 clients reject unknown names in capabilities on module updates.
+	if manifest.Comments {
+		manifest.Capabilities = append(manifest.Capabilities, "comments")
 	}
 	capabilities := map[reflect.Type]bool{}
 	for _, name := range manifest.Capabilities {

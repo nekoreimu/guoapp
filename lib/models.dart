@@ -22,6 +22,7 @@ class SourceSite {
     this.searchSuggestions = false,
     this.recommends = false,
     this.danmaku = false,
+    this.comments = false,
     this.devices = false,
     this.account = false,
     this.metadata = false,
@@ -42,6 +43,7 @@ class SourceSite {
     searchSuggestions: json['suggestions'] == true,
     recommends: json['recommendations'] == true,
     danmaku: json['danmaku'] == true,
+    comments: json['comments'] == true,
     devices: json['devices'] == true,
     account: json['account'] == true,
     metadata: json['metadata'] == true,
@@ -63,6 +65,7 @@ class SourceSite {
   final bool searchSuggestions;
   final bool recommends;
   final bool danmaku;
+  final bool comments;
   final bool devices;
   final bool account;
   final bool metadata;

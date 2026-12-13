@@ -25,6 +25,7 @@ import '../player/player_video.dart';
 import '../shell/app_shell.dart';
 import '../widgets/cover_backdrop.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/comment_list.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/pill_button.dart';
 import '../widgets/play_line_chips.dart';
@@ -1899,6 +1900,9 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         onEpisode: _play,
         onSeason: (season) => unawaited(_selectSeason(season)),
         onLine: _selectLine,
+        onRating: supportsReviews(details.drama, details.episodes)
+            ? () => _openRatingSheet(details)
+            : null,
         onDescription: () => showDialog<void>(
           context: context,
           builder: (_) => _DescriptionDialog(drama: details.drama),
@@ -2821,87 +2825,93 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     );
   }
 
-  /// 评分面板：源站没有评论数据，不再挂「剧评」空面板；
-  /// 只展示真实评分/热度/播放，无数据时如实说明。
   Future<void> _openRatingSheet(DramaDetails details) async {
     final drama = details.drama;
-    await _sheet<void>(
-      (sheet) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 2, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 10,
-            children: [
-              Text(
-                tr('评分'),
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: V3.textPrimary,
-                ),
-              ),
-              Text(
-                drama.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, color: V3.textSecondary),
-              ),
-              if (drama.score.isNotEmpty ||
-                  drama.heat.isNotEmpty ||
-                  (drama.views.isNotEmpty && drama.views != '0'))
-                Wrap(
-                  spacing: 9,
-                  runSpacing: 9,
-                  children: [
-                    if (drama.score.isNotEmpty)
-                      _infoPill(
-                        Icons.star_rounded,
-                        tr('评分 {0}', [drama.score]),
-                      ),
-                    if (drama.heat.isNotEmpty)
-                      _infoPill(
-                        Icons.local_fire_department_rounded,
-                        tr('热度 {0}', [drama.heat]),
-                      ),
-                    if (drama.views.isNotEmpty && drama.views != '0')
-                      _infoPill(
-                        Icons.play_arrow_rounded,
-                        tr('播放 {0}', [_formatViews(drama.views)]),
-                      ),
-                  ],
-                ),
-              if (drama.score.isEmpty &&
-                  drama.heat.isEmpty &&
-                  (drama.views.isEmpty || drama.views == '0')) ...[
-                const SizedBox(height: 12),
-                const Icon(
-                  Icons.star_outline_rounded,
-                  size: 36,
-                  color: V3.textTertiary,
-                ),
-                Text(
-                  tr('暂无评分数据'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: V3.textSecondary,
-                  ),
-                ),
-                Text(
-                  tr('当前片源没有提供评分数据'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontSize: 12, color: V3.textTertiary),
-                ),
-              ],
-            ],
+    final reviews = supportsReviews(drama, details.episodes);
+    await _sheet<void>((sheet) {
+      final header = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 10,
+        children: [
+          Text(
+            tr('评分'),
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              color: V3.textPrimary,
+            ),
           ),
-        ),
-      ),
-    );
+          Text(
+            drama.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 14, color: V3.textSecondary),
+          ),
+          if (drama.score.isNotEmpty ||
+              drama.heat.isNotEmpty ||
+              (drama.views.isNotEmpty && drama.views != '0'))
+            Wrap(
+              spacing: 9,
+              runSpacing: 9,
+              children: [
+                if (drama.score.isNotEmpty)
+                  _infoPill(Icons.star_rounded, tr('评分 {0}', [drama.score])),
+                if (drama.heat.isNotEmpty)
+                  _infoPill(
+                    Icons.local_fire_department_rounded,
+                    tr('热度 {0}', [drama.heat]),
+                  ),
+                if (drama.views.isNotEmpty && drama.views != '0')
+                  _infoPill(
+                    Icons.play_arrow_rounded,
+                    tr('播放 {0}', [_formatViews(drama.views)]),
+                  ),
+              ],
+            ),
+          if (drama.score.isEmpty &&
+              drama.heat.isEmpty &&
+              (drama.views.isEmpty || drama.views == '0')) ...[
+            const SizedBox(height: 12),
+            const Icon(
+              Icons.star_outline_rounded,
+              size: 36,
+              color: V3.textTertiary,
+            ),
+            Text(
+              tr('暂无评分数据'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: V3.textSecondary,
+              ),
+            ),
+            Text(
+              tr('当前片源没有提供评分数据'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, color: V3.textTertiary),
+            ),
+          ],
+        ],
+      );
+      return SafeArea(
+        top: false,
+        child: reviews
+            ? SizedBox(
+                height: MediaQuery.sizeOf(sheet).height * .72,
+                child: CommentList(
+                  repository: details.repository,
+                  drama: drama,
+                  header: header,
+                ),
+              )
+            : SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 2, 20, 24),
+                child: header,
+              ),
+      );
+    });
   }
 
   Widget _infoPill(IconData icon, String label) => DecoratedBox(

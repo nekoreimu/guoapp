@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'app_language.dart';
 import 'models.dart';
 import 'danmaku_models.dart';
+import 'comment_models.dart';
 import 'background_downloads.dart';
 import 'local_store.dart';
 import 'ranking_models.dart';
@@ -264,6 +265,12 @@ abstract class AppRepository {
   Future<void> cancelSuggestions() async {}
   Future<void> cancelRecommendations() async {}
   Future<Drama?> supplementMetadata(Drama drama) async => null;
+  Future<CommentPage> comments(
+    Drama drama, {
+    Episode? episode,
+    String cursor = '',
+  }) async => throw AppFailure(tr('当前片源没有提供评论数据'));
+
   Future<List<DramaSeason>> seasons(Drama drama) async => const [];
   Future<Drama> followCheck(Drama drama, {bool force = false}) async =>
       (await detail(drama)).drama;
@@ -1129,6 +1136,7 @@ class NativeRepository extends AppRepository {
     'prepareCover',
     'detail',
     'seasons',
+    'comments',
     'metadata',
     'resolve',
     'preload',
@@ -1153,6 +1161,7 @@ class NativeRepository extends AppRepository {
     'recommendations',
     'metadata',
     'danmaku',
+    'comments',
     'preload',
   };
   static const _sourceTimeoutActions = {
@@ -1164,6 +1173,7 @@ class NativeRepository extends AppRepository {
     'rankingBoards',
     'metadata',
     'danmaku',
+    'comments',
     'preload',
     'detail',
     'seasons',
@@ -1219,19 +1229,20 @@ class NativeRepository extends AppRepository {
         input['incognito'] = access!.locked ? 'off' : access!.incognitoBrowse;
       }
       final body = jsonEncode(input);
-      final response = await (nativeRequest ?? _NativeWorkers.request)(body).timeout(
-        Duration(
-          seconds: action == 'moveDownloads' || action == 'deleteAllData'
-              ? 620
-              : action == 'cacheDownloadDanmaku'
-              ? 130
-              : action == 'danmaku'
-              ? 15
-              : action == 'preload'
-              ? 20
-              : 70,
-        ),
-      );
+      final response = await (nativeRequest ?? _NativeWorkers.request)(body)
+          .timeout(
+            Duration(
+              seconds: action == 'moveDownloads' || action == 'deleteAllData'
+                  ? 620
+                  : action == 'cacheDownloadDanmaku'
+                  ? 130
+                  : action == 'danmaku' || action == 'comments'
+                  ? 15
+                  : action == 'preload'
+                  ? 20
+                  : 70,
+            ),
+          );
       if (response['ok'] != true) {
         throw AppFailure.fromNative(response);
       }
@@ -1997,6 +2008,23 @@ class NativeRepository extends AppRepository {
     return DramaDetail.fromJson(
       await _call({'action': 'detail', 'drama': drama.toJson()}),
     );
+  }
+
+  @override
+  Future<CommentPage> comments(
+    Drama drama, {
+    Episode? episode,
+    String cursor = '',
+  }) async {
+    final scope = episode == null ? 'series' : 'episode';
+    final data = await _read('comments:$scope', {
+      'action': 'comments',
+      'command': scope,
+      'drama': drama.toJson(),
+      if (episode != null) 'chapter': episode.raw,
+      'cursor': cursor,
+    });
+    return CommentPage.fromJson(data);
   }
 
   @override

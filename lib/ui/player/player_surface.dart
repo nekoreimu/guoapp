@@ -26,6 +26,7 @@ import 'episode_grid.dart';
 import 'fade_presence.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
+import '../widgets/comment_list.dart';
 import 'player_lock.dart';
 import 'player_season_strip.dart';
 import 'player_status.dart';
@@ -856,7 +857,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
           ),
           Positioned(
             left: 12,
-            right: 20,
+            right: supportsEpisodeComments(_session) ? 66 : 20,
             top: 8,
             height: 56,
             child: Row(
@@ -914,6 +915,23 @@ class _PlayerSurfaceState extends State<PlayerSurface>
             ),
           ),
         ],
+        if (supportsEpisodeComments(_session))
+          Positioned(
+            top: 12,
+            right: 12,
+            child: Material(
+              color: Colors.black38,
+              shape: const CircleBorder(),
+              child: _icon(
+                Icons.chat_bubble_outline_rounded,
+                tr('本集评论'),
+                () => showPlayerSheet(
+                  context,
+                  (_) => EpisodeCommentsSheet(_session),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }

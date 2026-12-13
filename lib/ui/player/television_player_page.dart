@@ -17,6 +17,7 @@ import 'danmaku_overlay.dart';
 import 'fade_presence.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
+import '../widgets/comment_list.dart';
 import 'player_status.dart';
 import 'player_surface.dart';
 import 'player_video.dart';
@@ -52,6 +53,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   final _previous = FocusNode();
   final _play = FocusNode();
   final _next = FocusNode();
+  final _comments = FocusNode();
   final _danmaku = FocusNode();
   final _speed = FocusNode();
   final _quality = FocusNode();
@@ -70,6 +72,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
   bool _failed = false;
   _Menu? _menu;
   bool _panel = false;
+  bool _showingComments = false;
   int _panelZone = 0; // 0 选集网格 / 1 片源线路 / 3 选集分组（清晰度只在底胶囊）
   int _groupIndex = 0;
   final _groupKeys = <GlobalKey>[];
@@ -111,6 +114,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       _previous,
       _play,
       _next,
+      _comments,
       _danmaku,
       _speed,
       _quality,
@@ -151,7 +155,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (failed && _panel) setState(() => _panel = false);
     _closeMenu(refocus: false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || _showingComments) return;
       if (failed) {
         _retry.requestFocus();
       } else {
@@ -160,11 +164,32 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     });
   }
 
+  Future<void> _openComments() async {
+    if (_showingComments) return;
+    _showingComments = true;
+    _hideTimer?.cancel();
+    try {
+      await showPlayerSheet(context, (_) => EpisodeCommentsSheet(_session));
+    } finally {
+      _showingComments = false;
+      if (mounted) {
+        if (_failed) {
+          _retry.requestFocus();
+        } else {
+          (supportsEpisodeComments(_session) ? _comments : _play)
+              .requestFocus();
+          _scheduleHide();
+        }
+      }
+    }
+  }
+
   void _scheduleHide() {
     _hideTimer?.cancel();
     _hideTimer = Timer(const Duration(seconds: 3), () {
       if (!mounted ||
           !_visible ||
+          _showingComments ||
           _menu != null ||
           _panel ||
           !_session.player.state.playing ||
@@ -188,7 +213,11 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     if (_visible && !force) return _scheduleHide();
     setState(() => _visible = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _visible && _menu == null && !_panel) {
+      if (mounted &&
+          !_showingComments &&
+          _visible &&
+          _menu == null &&
+          !_panel) {
         _play.requestFocus();
       }
     });
@@ -317,6 +346,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
     _previous,
     _play,
     _next,
+    if (supportsEpisodeComments(_session)) _comments,
     if (_session.danmakuSupported) _danmaku,
     _speed,
     _quality,
@@ -331,6 +361,7 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
       node == _quality && _session.ready && !_session.local ||
       node == _play ||
       node == _fit ||
+      node == _comments ||
       node == _danmaku ||
       node == _episodesButton && _session.detail.episodes.isNotEmpty;
 
@@ -855,6 +886,13 @@ class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
               ]),
               const Spacer(),
               _capsule([
+                if (supportsEpisodeComments(_session))
+                  _round(
+                    _comments,
+                    Icons.chat_bubble_outline_rounded,
+                    tr('本集评论'),
+                    _openComments,
+                  ),
                 if (_session.danmakuSupported)
                   _pill(
                     _danmaku,
