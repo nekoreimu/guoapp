@@ -92,6 +92,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
   Timer? _streakTimer;
   int? _primaryPointer;
   Offset? _primaryDown;
+  ({double from, int index})? _desktopSeek;
   int? _secondaryPointer;
   Offset? _secondaryDown;
   Offset? _lastDesktopTap;
@@ -313,11 +314,25 @@ class _PlayerSurfaceState extends State<PlayerSurface>
     _secondaryDown = null;
   }
 
-  void _endDesktopPress() {
+  void _endDesktopPress({bool commitSeek = false}) {
     _desktopHoldTimer?.cancel();
     _primaryPointer = null;
     _primaryDown = null;
     _lastDesktopTap = null;
+    final drag = _desktopSeek;
+    _desktopSeek = null;
+    if (drag != null) {
+      final target = _seekValue;
+      if (commitSeek &&
+          target != null &&
+          drag.index == _session.index &&
+          !_session.locked) {
+        _commitSeek(target);
+      } else {
+        setState(_endSeek);
+        _scheduleHide();
+      }
+    }
     if (_holding) {
       _pressEnd();
       _scheduleHide();
@@ -347,11 +362,35 @@ class _PlayerSurfaceState extends State<PlayerSurface>
     }
   }
 
+  void _dragDesktopSeek(Offset delta) {
+    if (_desktopSeek == null && delta.distance <= kTouchSlop) return;
+    final state = _session.player.state;
+    final total = state.duration.inMilliseconds;
+    final width = context.size?.width ?? 0;
+    if (!_session.ready || _session.locked || total <= 0 || width <= 0) {
+      return _endDesktopPress();
+    }
+    if (_desktopSeek == null) {
+      if (delta.dx.abs() <= delta.dy.abs()) return _endDesktopPress();
+      _desktopHoldTimer?.cancel();
+      _desktopSeek = (
+        from: _seekValue ?? state.position.inMilliseconds.toDouble(),
+        index: _session.index,
+      );
+      _beginSeek();
+    }
+    final drag = _desktopSeek!;
+    if (drag.index != _session.index) return _endDesktopPress();
+    final target = drag.from + delta.dx / width * math.min(total, 120000);
+    setState(() {
+      _visible = true;
+      _seekValue = target.clamp(0.0, total.toDouble());
+    });
+  }
+
   void _desktopPointerMove(PointerMoveEvent event) {
-    if (event.pointer == _primaryPointer &&
-        _primaryDown != null &&
-        (event.position - _primaryDown!).distance > kTouchSlop) {
-      _endDesktopPress();
+    if (event.pointer == _primaryPointer && _primaryDown != null) {
+      _dragDesktopSeek(event.position - _primaryDown!);
     }
     if (event.pointer == _secondaryPointer &&
         _secondaryDown != null &&
@@ -363,6 +402,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
 
   void _desktopPointerUp(PointerUpEvent event) {
     if (event.pointer == _primaryPointer) {
+      if (_desktopSeek != null) return _endDesktopPress(commitSeek: true);
       final down = _primaryDown;
       final lastTap = _lastDesktopTap;
       _endDesktopPress();
@@ -878,6 +918,29 @@ class _PlayerSurfaceState extends State<PlayerSurface>
     );
   }
 
+  void _beginSeek() {
+    _hideTimer?.cancel();
+    _seekTimer?.cancel();
+    _seekTarget = null;
+  }
+
+  void _commitSeek(double value) {
+    final duration = _session.player.state.duration.inMilliseconds;
+    if (_session.ready && duration > 0) {
+      final target = value.clamp(0.0, duration.toDouble());
+      _seekTarget = target;
+      _seekTimer?.cancel();
+      _seekTimer = Timer(const Duration(seconds: 2), () {
+        if (mounted) setState(_endSeek);
+      });
+      unawaited(_session.seekTo(Duration(milliseconds: target.round())));
+    } else {
+      setState(_endSeek);
+    }
+    widget.onSurface();
+    _scheduleHide();
+  }
+
   Widget _slider(BuildContext context, ColorScheme colors) {
     final state = _session.player.state;
     final duration = state.duration;
@@ -907,29 +970,12 @@ class _PlayerSurfaceState extends State<PlayerSurface>
           semanticFormatterCallback: (value) =>
               formatClock(Duration(milliseconds: value.round())),
           onChangeStart: _session.ready && duration > Duration.zero
-              ? (_) {
-                  _hideTimer?.cancel();
-                  _seekTimer?.cancel();
-                  _seekTarget = null;
-                }
+              ? (_) => _beginSeek()
               : null,
           onChanged: _session.ready && duration > Duration.zero
               ? (value) => setState(() => _seekValue = value)
               : null,
-          onChangeEnd: (value) {
-            if (_session.ready && duration > Duration.zero) {
-              _seekTarget = value;
-              _seekTimer?.cancel();
-              _seekTimer = Timer(const Duration(seconds: 2), () {
-                if (mounted) setState(_endSeek);
-              });
-              unawaited(_session.seekTo(Duration(milliseconds: value.round())));
-            } else {
-              setState(_endSeek);
-            }
-            widget.onSurface();
-            _scheduleHide();
-          },
+          onChangeEnd: _commitSeek,
         ),
       ),
     );
