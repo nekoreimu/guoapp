@@ -130,6 +130,17 @@ class _PlayerSurfaceState extends State<PlayerSurface>
     _bind();
   }
 
+  @override
+  void didUpdateWidget(PlayerSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 进入下载多选时收起普通选集，避免两个面板重叠。
+    if (oldWidget.episodesButton && !widget.episodesButton && _episodesOpen) {
+      _episodesOpen = false;
+      _visible = true;
+      _scheduleHide();
+    }
+  }
+
   void _bind() {
     final player = _session.player;
     if (identical(player, _bound)) return;

@@ -371,7 +371,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dark = playerTheme(context);
-    final panel = _roomy && (!_wideEffective || _selecting);
+    // 普通选集用播放器浮层，只有下载多选才占用视频右侧空间。
+    final panel = _roomy && _selecting;
     final surface = Theme(
       data: dark,
       child: ClipRRect(
@@ -393,7 +394,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             onPointerDown: (event) => _inputs.pointerDown(event, context),
             onMiniWindow: widget.onMiniWindow,
             videoVisible: widget.videoVisible,
-            // 常驻选集侧栏可见时工具栏不再放选集键（侧栏含线路切换）。
             episodesButton: _filled || !panel,
             onSurface: _focus.requestFocus,
             onSay: _say,

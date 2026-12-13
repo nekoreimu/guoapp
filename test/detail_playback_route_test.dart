@@ -4,6 +4,7 @@ import 'package:duanju_app/playback_session.dart';
 import 'package:duanju_app/ui/app_scope.dart';
 import 'package:duanju_app/ui/detail/detail_page.dart';
 import 'package:duanju_app/ui/player/detail_playback_route.dart';
+import 'package:duanju_app/ui/player/episode_grid.dart';
 import 'package:duanju_app/ui/player/playback_handle.dart';
 import 'package:duanju_app/ui/player/player_surface.dart';
 import 'package:duanju_app/ui/player/portrait_player_page.dart';
@@ -29,13 +30,15 @@ Future<BackgroundPlaybackController> _play(
   WidgetTester tester, {
   bool landscape = false,
   bool wide = false,
-  bool window = false,
+  FormFactor form = FormFactor.phone,
   bool autoHide = true,
 }) async {
-  await tester.binding.setSurfaceSize(
-    landscape ? const Size(960, 450) : const Size(440, 900),
-  );
-  addTearDown(() => tester.binding.setSurfaceSize(null));
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = landscape
+      ? const Size(960, 450)
+      : const Size(440, 900);
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
   final store = (await tester.runAsync(() async {
     final store = await openStore();
     if (wide) await store.setPlayerWide(true);
@@ -70,7 +73,7 @@ Future<BackgroundPlaybackController> _play(
   await tester.pumpWidget(
     AppScope(
       repository: repository,
-      formFactor: window ? FormFactor.window : FormFactor.phone,
+      formFactor: form,
       backgroundPlayback: background,
       child: MaterialApp(
         theme: ThemeData.dark().copyWith(splashFactory: NoSplash.splashFactory),
@@ -142,6 +145,7 @@ void main() {
     'fullscreen arrow goes directly to details even with direct play on',
     (tester) async {
       final background = await _play(tester, landscape: true);
+      expect(find.byType(EpisodeGrid), findsNothing);
       expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
@@ -174,6 +178,42 @@ void main() {
     background.stop();
   });
 
+  for (final form in [FormFactor.window, FormFactor.pad]) {
+    testWidgets('landscape only shows download selection on request ($form)', (
+      tester,
+    ) async {
+      final background = await _play(tester, landscape: true, form: form);
+      final grid = find.byType(EpisodeGrid);
+      final surface = find.byType(PlayerSurface);
+      final width = tester.getSize(surface).width;
+      expect(AppScope.playerRoomyOf(tester.element(surface)), isTrue);
+      expect(grid, findsNothing);
+      expect(width, greaterThan(900));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(surface));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.grid_view_rounded));
+      await tester.pumpAndSettle();
+      expect(tester.widget<EpisodeGrid>(grid).selecting, isFalse);
+      await tester.tap(find.byIcon(Icons.download_rounded));
+      await tester.pumpAndSettle();
+      expect(tester.widget<EpisodeGrid>(grid).selecting, isTrue);
+      expect(tester.getSize(surface).width, lessThan(width));
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(grid, findsNothing);
+      expect(tester.getSize(surface).width, width);
+      await mouse.moveTo(tester.getCenter(surface) + const Offset(10, 10));
+      await tester.pump();
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(find.byType(DetailPage), findsOneWidget);
+      background.stop();
+    });
+  }
+
   for (final wide in [false, true]) {
     testWidgets(
       'Windows arrow hides and wakes on mouse movement (wide: $wide)',
@@ -184,7 +224,7 @@ void main() {
             tester,
             landscape: true,
             wide: wide,
-            window: true,
+            form: FormFactor.window,
           );
           final mouse = await tester.createGesture(
             kind: PointerDeviceKind.mouse,
@@ -192,13 +232,15 @@ void main() {
           await mouse.addPointer(location: Offset.zero);
           addTearDown(mouse.removePointer);
           final center = tester.getCenter(find.byType(PlayerSurface));
-          if (wide) {
-            await mouse.moveTo(center);
-            await tester.pump();
-            await tester.tap(find.byIcon(Icons.grid_view_rounded));
-            await tester.pumpAndSettle();
-            await tester.tap(find.byTooltip('关闭'));
-          }
+          expect(find.byType(EpisodeGrid), findsNothing);
+          await mouse.moveTo(center);
+          await tester.pump();
+          await tester.tap(find.byIcon(Icons.grid_view_rounded));
+          await tester.pumpAndSettle();
+          expect(find.byType(EpisodeGrid), findsOneWidget);
+          await tester.tap(find.byTooltip('关闭'));
+          await tester.pump();
+          expect(find.byType(EpisodeGrid), findsNothing);
           await tester.pump(const Duration(seconds: 2));
           await tester.pumpAndSettle();
           expect(back.hitTestable(), findsNothing);
