@@ -176,6 +176,13 @@ android {
                 enableV2Signing = true
                 enableV3Signing = true
             }
+        } else {
+            // CI 测试包也按 API 21 验签，不能依赖 minSdk 24 下的默认签名方案。
+            getByName("debug") {
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
