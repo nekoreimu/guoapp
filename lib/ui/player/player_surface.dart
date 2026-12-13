@@ -80,13 +80,15 @@ class PlayerSurface extends StatefulWidget {
   State<PlayerSurface> createState() => _PlayerSurfaceState();
 }
 
-class _PlayerSurfaceState extends State<PlayerSurface> {
+class _PlayerSurfaceState extends State<PlayerSurface>
+    with WidgetsBindingObserver {
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   final _links = {for (final popup in _Popup.values) popup: LayerLink()};
   Timer? _hideTimer;
   Timer? _pointerTimer;
   Timer? _closeTimer;
   Timer? _tapTimer;
+  Timer? _desktopHoldTimer;
   Timer? _streakTimer;
   int? _primaryPointer;
   Offset? _primaryDown;
@@ -118,6 +120,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _session.addListener(_bind);
     _bind();
   }
@@ -153,14 +156,16 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_bind);
     _hideTimer?.cancel();
     _pointerTimer?.cancel();
     _closeTimer?.cancel();
     _seekTimer?.cancel();
     _tapTimer?.cancel();
+    _desktopHoldTimer?.cancel();
     _streakTimer?.cancel();
-    if (_holding) _session.endBoost();
+    _pressEnd();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -299,11 +304,43 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     widget.onPointerDown?.call(event);
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (widget.touch || state == AppLifecycleState.resumed) return;
+    _tapTimer?.cancel();
+    _endDesktopPress();
+    _secondaryPointer = null;
+    _secondaryDown = null;
+  }
+
+  void _endDesktopPress() {
+    _desktopHoldTimer?.cancel();
+    _primaryPointer = null;
+    _primaryDown = null;
+    _lastDesktopTap = null;
+    if (_holding) {
+      _pressEnd();
+      _scheduleHide();
+    }
+  }
+
   void _desktopPointerDown(PointerDownEvent event) {
     _pointerDown(event);
     if (event.buttons == kPrimaryMouseButton) {
+      if (_primaryPointer != null) return;
+      _tapTimer?.cancel();
       _primaryPointer = event.pointer;
       _primaryDown = event.position;
+      _desktopHoldTimer = Timer(kLongPressTimeout, () {
+        _primaryDown = null;
+        final state = _session.player.state;
+        if (!_session.locked &&
+            !_session.boosting &&
+            state.playing &&
+            !state.completed) {
+          _pressStart();
+        }
+      });
     } else if (event.buttons == kSecondaryMouseButton) {
       _secondaryPointer = event.pointer;
       _secondaryDown = event.position;
@@ -314,8 +351,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
     if (event.pointer == _primaryPointer &&
         _primaryDown != null &&
         (event.position - _primaryDown!).distance > kTouchSlop) {
-      _primaryPointer = null;
-      _primaryDown = null;
+      _endDesktopPress();
     }
     if (event.pointer == _secondaryPointer &&
         _secondaryDown != null &&
@@ -328,21 +364,17 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   void _desktopPointerUp(PointerUpEvent event) {
     if (event.pointer == _primaryPointer) {
       final down = _primaryDown;
-      _primaryPointer = null;
-      _primaryDown = null;
+      final lastTap = _lastDesktopTap;
+      _endDesktopPress();
       if (down == null || (event.position - down).distance > kTouchSlop) {
         return;
       }
-      if ((_tapTimer?.isActive ?? false) &&
-          _lastDesktopTap != null &&
-          (event.position - _lastDesktopTap!).distance <= kDoubleTapSlop) {
-        _tapTimer!.cancel();
-        _lastDesktopTap = null;
+      if (lastTap != null &&
+          (event.position - lastTap).distance <= kDoubleTapSlop) {
         widget.onFullscreen();
         return;
       }
       _lastDesktopTap = event.position;
-      _tapTimer?.cancel();
       _tapTimer = Timer(kDoubleTapTimeout, () {
         _lastDesktopTap = null;
         if (!mounted) return;
@@ -366,8 +398,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
 
   void _desktopPointerCancel(PointerCancelEvent event) {
     if (event.pointer == _primaryPointer) {
-      _primaryPointer = null;
-      _primaryDown = null;
+      _endDesktopPress();
     }
     if (event.pointer == _secondaryPointer) {
       _secondaryPointer = null;
@@ -419,7 +450,7 @@ class _PlayerSurfaceState extends State<PlayerSurface> {
   void _pressStart() {
     if (!_session.ready) return;
     _session.holdBoost();
-    unawaited(HapticFeedback.selectionClick());
+    if (widget.touch) unawaited(HapticFeedback.selectionClick());
     _holding = true;
   }
 
