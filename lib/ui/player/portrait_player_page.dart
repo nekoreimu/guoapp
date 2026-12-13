@@ -19,6 +19,7 @@ import '../widgets/contained_slider.dart';
 import '../widgets/follow_button.dart';
 import 'cast_page.dart';
 import 'danmaku_overlay.dart';
+import 'detail_playback_route.dart';
 import 'episode_grid.dart';
 import 'fade_presence.dart';
 import 'mini_player.dart';
@@ -442,7 +443,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         barrierColor: Colors.transparent,
       );
     } finally {
-      if (mounted) setState(() => _sheets--);
+      if (mounted) {
+        setState(() {
+          _sheets--;
+          _wake();
+        });
+      }
     }
   }
 
@@ -754,6 +760,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             ],
           ),
         ),
+        if (!session.locked && _sheets == 0)
+          Positioned(
+            left: left + 4,
+            top: padding.top + 4,
+            child: const BackToDetailsButton(size: 48),
+          ),
         Center(
           child: FadePresence(
             scaleFrom: .8,
@@ -1225,17 +1237,20 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     return Row(
       spacing: 2,
       children: [
-        IconButton(
-          onPressed: () => unawaited(Navigator.maybePop(context)),
-          icon: const Icon(Icons.arrow_back_rounded),
-          color: Colors.white,
-          tooltip: tr('返回'),
-          style: IconButton.styleFrom(
-            fixedSize: const Size.square(48),
-            backgroundColor: _v3 ? V3.circleButton : null,
-            shape: _v3 ? const CircleBorder() : null,
+        if (DetailPlaybackRoute.available(context))
+          const SizedBox(width: 48)
+        else
+          IconButton(
+            onPressed: () => unawaited(Navigator.maybePop(context)),
+            icon: const Icon(Icons.arrow_back_rounded),
+            color: Colors.white,
+            tooltip: tr('返回'),
+            style: IconButton.styleFrom(
+              fixedSize: const Size.square(48),
+              backgroundColor: _v3 ? V3.circleButton : null,
+              shape: _v3 ? const CircleBorder() : null,
+            ),
           ),
-        ),
         if (PlayerHomeButton.available(context)) const PlayerHomeButton(),
         Expanded(
           child: Column(

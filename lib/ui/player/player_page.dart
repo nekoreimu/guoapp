@@ -14,6 +14,7 @@ import '../app_scope.dart';
 import '../downloads/download_actions.dart';
 import '../widgets/focus_ring.dart';
 import '../widgets/follow_button.dart';
+import 'detail_playback_route.dart';
 import 'episode_grid.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
@@ -383,7 +384,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             hint: _hint,
             touch: _touch,
             fullscreen: _fullscreen,
-            wide: _wideEffective,
+            wide: _wideEffective && !_selecting,
             onFullscreen: () => unawaited(_toggleFullscreen()),
             onWide: _wideAllowed ? _toggleWide : null,
             onWheel: (event) => _inputs.wheel(event, context),
@@ -450,11 +451,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         child: Row(
           spacing: 8,
           children: [
-            IconButton(
-              onPressed: _back,
-              icon: const Icon(Icons.arrow_back_rounded),
-              style: IconButton.styleFrom(fixedSize: const Size.square(44)),
-            ),
+            if (!_selecting &&
+                !_playback.locked &&
+                DetailPlaybackRoute.available(context))
+              const BackToDetailsButton(overlay: false)
+            else
+              IconButton(
+                onPressed: _back,
+                icon: const Icon(Icons.arrow_back_rounded),
+                style: IconButton.styleFrom(fixedSize: const Size.square(44)),
+              ),
             Expanded(
               child: Text(
                 '${_drama.title} · ${_playback.episode.label}',

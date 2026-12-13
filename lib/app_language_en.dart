@@ -1058,6 +1058,7 @@ const englishTexts = <String, String>{
   '定时停止': 'Sleep timer',
   '定时停止 · {0} 暂停': 'Sleep timer · pause at {0}',
   '返回主页': 'Back to home',
+  '返回详情页': 'Back to details',
   '已经是第一集': 'Already the first episode',
   '已经是最后一集': 'Already the last episode',
   '已静音': 'Muted',

@@ -22,6 +22,7 @@ import '../widgets/play_line_chips.dart';
 import 'cast_page.dart';
 import 'custom_speed_slider.dart';
 import 'danmaku_overlay.dart';
+import 'detail_playback_route.dart';
 import 'episode_grid.dart';
 import 'fade_presence.dart';
 import 'playback_handle.dart';
@@ -664,6 +665,8 @@ class _PlayerSurfaceState extends State<PlayerSurface>
                 },
               ),
             ),
+            if (!locked && !_episodesOpen && (widget.fullscreen || widget.wide))
+              const Positioned(left: 12, top: 12, child: BackToDetailsButton()),
             if (_episodesOpen) ...[
               Positioned.fill(
                 child: GestureDetector(
@@ -862,11 +865,14 @@ class _PlayerSurfaceState extends State<PlayerSurface>
             height: 56,
             child: Row(
               children: [
-                _icon(
-                  Icons.arrow_back_rounded,
-                  tr('退出全屏'),
-                  widget.onFullscreen,
-                ),
+                if (DetailPlaybackRoute.available(context))
+                  const SizedBox(width: 48)
+                else
+                  _icon(
+                    Icons.arrow_back_rounded,
+                    tr('退出全屏'),
+                    widget.onFullscreen,
+                  ),
                 const SizedBox(width: 4),
                 Expanded(
                   child: Column(
@@ -1054,10 +1060,12 @@ class _PlayerSurfaceState extends State<PlayerSurface>
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     final speed = speedLabel(_session.speed);
-    // 固定占位：上集/播放/下集 +（非全屏时）全屏键；全屏退出在顶栏返回键。
+    // 详情播放的顶栏箭头直接返回剧集，全屏切换留在底部。
+    final showFullscreen =
+        !widget.fullscreen || DetailPlaybackRoute.available(context);
     var room =
         width -
-        _iconSlot * (widget.fullscreen ? 3 : 4) -
+        _iconSlot * (showFullscreen ? 4 : 3) -
         8 -
         _textWidth(clockSample, clockStyle);
     bool fits(double slot) {
@@ -1241,10 +1249,12 @@ class _PlayerSurfaceState extends State<PlayerSurface>
             widget.onWide,
             color: widget.wide ? colors.primary : null,
           ),
-        if (!widget.fullscreen)
+        if (showFullscreen)
           _icon(
-            Icons.fullscreen_rounded,
-            tr('全屏'),
+            widget.fullscreen
+                ? Icons.fullscreen_exit_rounded
+                : Icons.fullscreen_rounded,
+            widget.fullscreen ? tr('退出全屏') : tr('全屏'),
             widget.onFullscreen,
             animated: true,
           ),

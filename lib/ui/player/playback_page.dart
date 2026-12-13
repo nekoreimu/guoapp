@@ -20,6 +20,7 @@ import '../../reserve/taste_profile.dart';
 import '../../wide_window.dart';
 import '../app_scope.dart';
 import 'audio_player_page.dart';
+import 'detail_playback_route.dart';
 import 'landscape_player_page.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
@@ -1010,12 +1011,14 @@ class _PlaybackPageState extends State<PlaybackPage> {
             Positioned(
               left: 8,
               top: MediaQuery.paddingOf(context).top + 8,
-              child: IconButton(
-                tooltip: tr('返回'),
-                color: Colors.white,
-                icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: () => Navigator.maybePop(context),
-              ),
+              child: DetailPlaybackRoute.available(context)
+                  ? const BackToDetailsButton()
+                  : IconButton(
+                      tooltip: tr('返回'),
+                      color: Colors.white,
+                      icon: const Icon(Icons.arrow_back_rounded),
+                      onPressed: () => Navigator.maybePop(context),
+                    ),
             ),
           ],
         ),

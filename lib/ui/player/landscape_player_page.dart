@@ -20,6 +20,7 @@ import '../widgets/contained_slider.dart';
 import 'cast_page.dart';
 import 'custom_speed_slider.dart';
 import 'danmaku_overlay.dart';
+import 'detail_playback_route.dart';
 import '../widgets/follow_button.dart';
 import '../v3/v3_tokens.dart';
 import 'episode_grid.dart';
@@ -521,6 +522,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   Widget _videoBody(BuildContext context, bool full) {
     final session = _session;
     final locked = session.locked;
+    final padding = full
+        ? MediaQuery.viewPaddingOf(context)
+        : MediaQuery.paddingOf(context);
     final visible = !locked && (_visible || _pinned);
     final sidePanel = switch (_panel) {
       final panel? when full && _sidePanel(panel) => _panelBody(context, panel),
@@ -601,6 +605,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             ),
           ),
         ),
+        if (!locked && _panel == null && _sheets == 0)
+          Positioned(
+            left: full ? math.max(padding.left, 20.0) : padding.left + 4,
+            top: full ? math.max(padding.top, 8.0) + 4 : 4,
+            child: const BackToDetailsButton(),
+          ),
         if (full && !visible && session.store.playbackPreferences.progressLine)
           Positioned(
             left: 0,
@@ -746,11 +756,14 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           height: 56,
           child: Row(
             children: [
-              _icon(
-                Icons.arrow_back_rounded,
-                tr('返回'),
-                () => unawaited(Navigator.maybePop(context)),
-              ),
+              if (DetailPlaybackRoute.available(context))
+                const SizedBox(width: 48)
+              else
+                _icon(
+                  Icons.arrow_back_rounded,
+                  tr('返回'),
+                  () => unawaited(Navigator.maybePop(context)),
+                ),
               if (PlayerHomeButton.available(context))
                 const PlayerHomeButton(size: 44),
               const SizedBox(width: 4),
@@ -918,11 +931,19 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           height: 56,
           child: Row(
             children: [
-              _icon(
-                Icons.arrow_back_rounded,
-                widget.startFullscreen ? tr('返回') : tr('退出全屏'),
-                () => _back(true),
-              ),
+              if (DetailPlaybackRoute.available(context)) ...[
+                const SizedBox(width: 48),
+                _icon(
+                  Icons.fullscreen_exit_rounded,
+                  tr('退出全屏'),
+                  () => _back(true),
+                ),
+              ] else
+                _icon(
+                  Icons.arrow_back_rounded,
+                  widget.startFullscreen ? tr('返回') : tr('退出全屏'),
+                  () => _back(true),
+                ),
               if (PlayerHomeButton.available(context))
                 const PlayerHomeButton(size: 44),
               const SizedBox(width: 4),
@@ -1083,7 +1104,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                     bare: _v3,
                   ),
                 ),
-                // 退出全屏只在顶栏返回键，底胶囊不重复。
               ];
               return Row(
                 children: [

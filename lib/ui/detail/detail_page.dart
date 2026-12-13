@@ -17,6 +17,7 @@ import '../app_scope.dart';
 import '../search/search_page.dart';
 import '../theme/app_skin.dart';
 import '../downloads/download_picker_page.dart';
+import '../player/detail_playback_route.dart';
 import '../player/docked_playback_bar.dart';
 import '../player/mini_player.dart' show playerVisible;
 import '../player/playback_handle.dart';
@@ -406,12 +407,12 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       if (_direct) await _awaitVideoSize();
       if (!mounted) return;
       // 继续播放、首页入口与手动选集统一进入播放器页，所有客户端一致。
-      final watched = await _play(
+      final exit = await _play(
         _initialIndex,
         resume: widget.initialEpisode == null,
       );
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-      if (_direct && watched) {
+      if (_direct && exit == PlaybackExit.back) {
         Navigator.pop(context);
         return;
       }
@@ -708,8 +709,8 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _play(int index, {bool resume = false}) async {
-    if (_watching || _opening) return false;
+  Future<PlaybackExit?> _play(int index, {bool resume = false}) async {
+    if (_watching || _opening) return null;
     _opening = true;
     try {
       return await _playGated(index, resume: resume);
@@ -718,15 +719,15 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _playGated(int index, {bool resume = false}) async {
+  Future<PlaybackExit?> _playGated(int index, {bool resume = false}) async {
     final details = _details!;
-    if (!await _confirmVip(index)) return false;
+    if (!await _confirmVip(index)) return null;
     if (!mounted ||
         _watching ||
         !details.allowed ||
         index < 0 ||
         index >= details.episodes.length) {
-      return false;
+      return null;
     }
     final episode = details.episodes[index];
     // 跳页播放（自动播放/直达/TV）与悬浮窗不能同时占两个会话。
@@ -760,25 +761,29 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     }
     _watching = true;
     _watched = handle;
-    final route = MaterialPageRoute<void>(
+    final route = DetailPlaybackRoute(
       builder: (_) => PlaybackPage(store: widget.store, handle: handle),
     );
     final closed = Navigator.of(context, rootNavigator: true).push(route);
     if (_curtain && !_direct) _liftCurtainAfter(route.animation!);
-    await closed;
-    _watching = false;
+    final exit = await closed ?? PlaybackExit.back;
     _watched = null;
-    if (!mounted || _curtain || ModalRoute.of(context)?.isCurrent != true) {
-      return true;
+    try {
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return exit;
+      if (_curtain) {
+        if (exit != PlaybackExit.details) return exit;
+        setState(() => _curtain = false);
+      }
+      await _syncDetailsToSession(handle);
+      if (!mounted) return exit;
+      if (AppScope.of(context).television) _focusWatched(details);
+      // 退场动画结束后，播放页才会在 dispose 中交还停靠会话。
+      await route.completed;
+    } finally {
+      _watching = false;
     }
-    await _syncDetailsToSession(handle);
-    if (!mounted) return true;
-    if (AppScope.of(context).television) _focusWatched(details);
-    // 返回详情后重新预开下一集句柄，下一次点播放不用从零解析。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _preopen();
-    });
-    return true;
+    if (mounted && ModalRoute.of(context)?.isCurrent == true) _preopen();
+    return exit;
   }
 
   /// 播放页返回后详情跟随会话：季和线都同步（此前只同步季，
