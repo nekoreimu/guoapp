@@ -1,0 +1,1842 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart';
+
+import '../../app_language.dart';
+import '../../models.dart';
+import '../../playback_preferences.dart';
+import '../../playback_session.dart';
+import '../app_scope.dart';
+import '../theme/motion.dart';
+import '../v3/v3_tokens.dart';
+import '../widgets/motion/motion_widgets.dart';
+import 'danmaku_overlay.dart';
+import 'fade_presence.dart';
+import 'playback_handle.dart';
+import 'playback_sheets.dart';
+import 'player_status.dart';
+import 'player_surface.dart';
+import 'player_video.dart';
+
+enum _Menu { speed, quality, fit }
+
+final _arrows = {
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+};
+
+final _confirms = {
+  LogicalKeyboardKey.enter,
+  LogicalKeyboardKey.numpadEnter,
+  LogicalKeyboardKey.select,
+  LogicalKeyboardKey.gameButtonA,
+};
+
+class TelevisionPlayerPage extends StatefulWidget {
+  const TelevisionPlayerPage({super.key, required this.handle});
+  final PlaybackHandle handle;
+
+  @override
+  State<TelevisionPlayerPage> createState() => _TelevisionPlayerPageState();
+}
+
+class _TelevisionPlayerPageState extends State<TelevisionPlayerPage>
+    with WidgetsBindingObserver {
+  final _surface = FocusNode(debugLabel: 'tv-player');
+  final _bar = FocusNode(debugLabel: 'tv-player-bar');
+  final _previous = FocusNode();
+  final _play = FocusNode();
+  final _next = FocusNode();
+  final _danmaku = FocusNode();
+  final _speed = FocusNode();
+  final _quality = FocusNode();
+  final _fit = FocusNode();
+  final _episodesButton = FocusNode();
+  final _panelFocus = FocusNode(debugLabel: 'tv-player-episodes');
+  final _retry = FocusNode();
+  final _options = <FocusNode>[];
+  final _links = {for (final menu in _Menu.values) menu: LayerLink()};
+  StreamSubscription<bool>? _playing;
+  Player? _bound;
+  Timer? _hideTimer;
+  Timer? _seekCommit;
+  Timer? _seekDisplay;
+  bool _visible = true;
+  bool _failed = false;
+  _Menu? _menu;
+  bool _panel = false;
+  int _panelZone = 0; // 0 选集网格 / 1 片源线路 / 3 选集分组（清晰度只在底胶囊）
+  int _groupIndex = 0;
+  final _groupKeys = <GlobalKey>[];
+  int _groupChipRevealed = -1;
+  int _lineIndex = 0;
+  int _panelIndex = 0;
+  int _panelTop = 0;
+  int _panelRows = 5;
+  Duration? _seekTarget;
+  Duration _seekFrom = Duration.zero;
+  int _seekOffset = 0;
+  bool _seekShown = false;
+
+  PlaybackSession get _session => widget.handle.session;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _session.addListener(_changed);
+    _changed();
+    _scheduleHide();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _play.requestFocus();
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _session.removeListener(_changed);
+    unawaited(_playing?.cancel());
+    _hideTimer?.cancel();
+    _seekCommit?.cancel();
+    _seekDisplay?.cancel();
+    for (final node in [
+      _surface,
+      _bar,
+      _previous,
+      _play,
+      _next,
+      _danmaku,
+      _speed,
+      _quality,
+      _fit,
+      _episodesButton,
+      _panelFocus,
+      _retry,
+      ..._options,
+    ]) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _session.setForeground(state == AppLifecycleState.resumed);
+  }
+
+  void _changed() {
+    final player = _session.player;
+    if (!identical(player, _bound)) {
+      _bound = player;
+      unawaited(_playing?.cancel());
+      _playing = player.stream.playing.listen((playing) {
+        if (!mounted) return;
+        if (playing) {
+          _scheduleHide();
+        } else if (_session.paused || !_session.hasNextOrSeason) {
+          _reveal();
+        }
+        setState(() {});
+      });
+    }
+    final failed = _session.error != null;
+    if (failed == _failed) return;
+    _failed = failed;
+    if (failed && _panel) setState(() => _panel = false);
+    _closeMenu(refocus: false);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (failed) {
+        _retry.requestFocus();
+      } else {
+        _reveal(force: true);
+      }
+    });
+  }
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted ||
+          !_visible ||
+          _menu != null ||
+          _panel ||
+          !_session.player.state.playing ||
+          _session.error != null) {
+        return;
+      }
+      _hide();
+    });
+  }
+
+  void _hide() {
+    _hideTimer?.cancel();
+    _surface.requestFocus();
+    setState(() {
+      _visible = false;
+      _panel = false;
+    });
+  }
+
+  void _reveal({bool force = false}) {
+    if (_visible && !force) return _scheduleHide();
+    setState(() => _visible = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _visible && _menu == null && !_panel) {
+        _play.requestFocus();
+      }
+    });
+    _scheduleHide();
+  }
+
+  void _back() {
+    if (_menu != null) {
+      _closeMenu();
+    } else if (_panel) {
+      _closePanel();
+    } else if (_visible) {
+      _hide();
+    }
+  }
+
+  void _tapSurface() {
+    if (_menu != null) {
+      _closeMenu();
+    } else if (_panel) {
+      _closePanel();
+    } else if (_visible) {
+      _hide();
+    } else {
+      _reveal();
+    }
+  }
+
+  void _doubleTapSurface() {
+    if (_menu != null) _closeMenu();
+    if (_panel) _closePanel();
+    _session.togglePlayback();
+  }
+
+  Duration? _seekFraction(double dx, double width) {
+    final duration = _session.player.state.duration;
+    if (!_session.ready || duration <= Duration.zero || width <= 0) return null;
+    final fraction = (dx / width).clamp(0.0, 1.0);
+    return Duration(milliseconds: (duration.inMilliseconds * fraction).round());
+  }
+
+  void _previewSeekAt(double dx, double width) {
+    final target = _seekFraction(dx, width);
+    if (target == null) return;
+    _seekDisplay?.cancel();
+    _seekCommit?.cancel();
+    _scheduleHide();
+    setState(() {
+      _seekTarget = target;
+      _seekShown = true;
+    });
+  }
+
+  void _commitPointerSeek([Duration? target]) {
+    final resolved = target ?? _seekTarget;
+    if (resolved == null) return;
+    _seekDisplay?.cancel();
+    _seekCommit?.cancel();
+    _scheduleHide();
+    setState(() {
+      _seekTarget = resolved;
+      _seekShown = false;
+    });
+    unawaited(_session.seekTo(resolved));
+    _seekDisplay = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() => _seekTarget = null);
+    });
+  }
+
+  void _step(int seconds) {
+    final state = _session.player.state;
+    final duration = state.duration;
+    if (!_session.ready || duration <= Duration.zero) return;
+    if (!(_seekCommit?.isActive ?? false)) {
+      _seekFrom = _seekTarget ?? state.position;
+      _seekOffset = 0;
+    }
+    _seekOffset += seconds;
+    final target = _seekFrom.inMilliseconds + _seekOffset * 1000;
+    _seekDisplay?.cancel();
+    _seekCommit?.cancel();
+    _seekCommit = Timer(const Duration(milliseconds: 500), _commitSeek);
+    setState(() {
+      _seekTarget = Duration(
+        milliseconds: target.clamp(0, duration.inMilliseconds),
+      );
+      _seekShown = true;
+    });
+    if (_visible) _scheduleHide();
+  }
+
+  void _commitSeek() {
+    final target = _seekTarget;
+    if (target == null) return;
+    unawaited(_session.seekTo(target));
+    _seekDisplay = Timer(const Duration(milliseconds: 1500), () {
+      if (!mounted) return;
+      setState(() {
+        _seekShown = false;
+        _seekTarget = null;
+      });
+    });
+  }
+
+  void _episode(int direction) {
+    if (direction < 0) {
+      unawaited(_session.previous());
+    } else {
+      unawaited(_session.next());
+    }
+    _reveal();
+  }
+
+  Future<void> _change(Future<void> Function() change) async {
+    try {
+      await change();
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(tr('播放偏好未能保存，请重试'))));
+    }
+  }
+
+  List<FocusNode> get _row => [
+    _previous,
+    _play,
+    _next,
+    if (_session.danmakuSupported) _danmaku,
+    _speed,
+    _quality,
+    if (!_session.audio) _fit,
+    _episodesButton,
+  ];
+
+  bool _enabled(FocusNode node) =>
+      node == _previous && _session.hasPrevious ||
+      node == _next && _session.hasNextOrSeason ||
+      node == _speed && _session.ready ||
+      node == _quality && _session.ready && !_session.local ||
+      node == _play ||
+      node == _fit ||
+      node == _danmaku ||
+      node == _episodesButton && _session.detail.episodes.isNotEmpty;
+
+  void _moveInRow(FocusNode from, int direction) {
+    final row = _row;
+    for (
+      var index = row.indexOf(from) + direction;
+      index >= 0 && index < row.length;
+      index += direction
+    ) {
+      if (_enabled(row[index])) return row[index].requestFocus();
+    }
+  }
+
+  List<Object> _values(_Menu menu) => switch (menu) {
+    _Menu.speed => playbackSpeeds.reversed.toList(),
+    _Menu.quality => [..._session.qualities, 0],
+    _Menu.fit => VideoFit.values,
+  };
+
+  Object _selected(_Menu menu) => switch (menu) {
+    _Menu.speed => _session.speed,
+    _Menu.quality => _session.quality,
+    _Menu.fit => _session.videoFit,
+  };
+
+  FocusNode _button(_Menu menu) => switch (menu) {
+    _Menu.speed => _speed,
+    _Menu.quality => _quality,
+    _Menu.fit => _fit,
+  };
+
+  void _openMenu(_Menu menu) {
+    final values = _values(menu);
+    while (_options.length < values.length) {
+      _options.add(FocusNode());
+    }
+    _hideTimer?.cancel();
+    setState(() {
+      _menu = menu;
+      _panel = false;
+    });
+    final index = values.indexOf(_selected(menu));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _menu == menu) {
+        _options[index < 0 ? 0 : index].requestFocus();
+      }
+    });
+  }
+
+  void _closeMenu({bool refocus = true}) {
+    final menu = _menu;
+    if (menu == null) return;
+    setState(() => _menu = null);
+    if (refocus) _button(menu).requestFocus();
+    _scheduleHide();
+  }
+
+  void _pick(_Menu menu, Object value) {
+    _closeMenu();
+    unawaited(
+      _change(
+        () => switch (menu) {
+          _Menu.speed => _session.setSpeed(value as double),
+          _Menu.quality => _session.setQuality(value as int),
+          _Menu.fit => _session.setVideoFit(value as VideoFit),
+        },
+      ),
+    );
+  }
+
+  // 选集面板底部只放片源：多线路时接真实片源切换（detail.playLines +
+  // session.switchLine），单线路只展示片源名。清晰度已在底胶囊有带
+  // 当前值的入口，面板内不重复。
+
+  bool get _grouped => _session.detail.episodes.length > episodeGroupSize;
+  int get _groupCount => episodeGroupCount(_session.detail.episodes.length);
+  int get _groupStart => _grouped ? _groupIndex * episodeGroupSize : 0;
+  int get _groupEnd =>
+      math.min(_groupStart + episodeGroupSize, _session.detail.episodes.length);
+
+  void _openPanel() {
+    final episodes = _session.detail.episodes;
+    if (episodes.isEmpty) return;
+    _hideTimer?.cancel();
+    _groupIndex = (_session.index ~/ episodeGroupSize).clamp(
+      0,
+      math.max(0, _groupCount - 1),
+    );
+    final row = (_session.index - _groupStart) ~/ 2;
+    final maxTop = math.max(
+      0,
+      ((_groupEnd - _groupStart) + 1) ~/ 2 - _panelRows,
+    );
+    setState(() {
+      _panel = true;
+      _visible = true;
+      _menu = null;
+      _panelZone = 0;
+      _lineIndex = math.max(
+        0,
+        _session.detail.playLines.indexWhere(
+          (line) => line.id == _session.detail.lineId,
+        ),
+      );
+      _panelIndex = _session.index;
+      _panelTop = (row - _panelRows ~/ 2).clamp(0, maxTop).toInt();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _panel) _panelFocus.requestFocus();
+    });
+  }
+
+  /// 关闭面板并还焦：默认回「选集」按钮，选集播放后回播放键。
+  void _closePanel({FocusNode? target}) {
+    if (!_panel) return;
+    setState(() => _panel = false);
+    (target ?? _episodesButton).requestFocus();
+    _scheduleHide();
+  }
+
+  void _pickEpisode(int index) {
+    if (index != _session.index) unawaited(_session.play(index));
+    _closePanel(target: _play);
+  }
+
+  bool get _hasLines => _session.detail.playLines.length > 1;
+
+  void _pickLine(int index) {
+    final lines = _session.detail.playLines;
+    if (index < 0 || index >= lines.length) return;
+    _session.switchLine(lines[index].id);
+    setState(() {
+      _lineIndex = index;
+      _panelIndex = _session.index
+          .clamp(0, _session.detail.episodes.length - 1)
+          .toInt();
+      _groupIndex = (_panelIndex ~/ episodeGroupSize).clamp(
+        0,
+        math.max(0, _groupCount - 1),
+      );
+      _panelTop = 0;
+    });
+  }
+
+  void _selectGroup(int group) {
+    final next = group.clamp(0, math.max(0, _groupCount - 1)).toInt();
+    if (next == _groupIndex) return;
+    _groupIndex = next;
+    _panelTop = 0;
+    // 落点：当前播放集在本组则停它，否则停本组第一集。
+    _panelIndex = _session.index >= _groupStart && _session.index < _groupEnd
+        ? _session.index
+        : _groupStart;
+  }
+
+  KeyEventResult _panelKey(LogicalKeyboardKey key, bool down) {
+    if (key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack) {
+      if (down) _closePanel();
+      return KeyEventResult.handled;
+    }
+    if (_confirms.contains(key)) {
+      if (down) {
+        switch (_panelZone) {
+          case 3:
+            setState(() => _panelZone = 0);
+          case 1:
+            _pickLine(_lineIndex);
+          default:
+            _pickEpisode(_panelIndex);
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (!_arrows.contains(key)) return KeyEventResult.ignored;
+    final count = _session.detail.episodes.length;
+    setState(() {
+      if (_panelZone == 3) {
+        switch (key) {
+          case LogicalKeyboardKey.arrowLeft:
+            _selectGroup(_groupIndex - 1);
+          case LogicalKeyboardKey.arrowRight:
+            _selectGroup(_groupIndex + 1);
+          case LogicalKeyboardKey.arrowDown:
+            _panelZone = 0;
+          default:
+            break;
+        }
+        return;
+      }
+      if (_panelZone == 1) {
+        switch (key) {
+          case LogicalKeyboardKey.arrowLeft:
+            _lineIndex = math.max(0, _lineIndex - 1);
+          case LogicalKeyboardKey.arrowRight:
+            _lineIndex = math.min(
+              _session.detail.playLines.length - 1,
+              _lineIndex + 1,
+            );
+          case LogicalKeyboardKey.arrowUp:
+            _panelZone = 0;
+          default:
+            break;
+        }
+        return;
+      }
+      switch (key) {
+        case LogicalKeyboardKey.arrowLeft:
+          _panelIndex = math.max(0, _panelIndex - 1);
+        case LogicalKeyboardKey.arrowRight:
+          _panelIndex = math.min(count - 1, _panelIndex + 1);
+        case LogicalKeyboardKey.arrowUp:
+          if (_panelIndex - _groupStart >= 2) {
+            _panelIndex -= 2;
+          } else if (_grouped) {
+            _panelZone = 3;
+          }
+        case LogicalKeyboardKey.arrowDown:
+          if (_panelIndex + 2 < _groupEnd) {
+            _panelIndex += 2;
+          } else if ((_panelIndex - _groupStart) ~/ 2 <
+              (_groupEnd - _groupStart - 1) ~/ 2) {
+            _panelIndex = _groupEnd - 1;
+          } else if (_hasLines) {
+            _panelZone = 1;
+            _lineIndex = math.max(
+              0,
+              _session.detail.playLines.indexWhere(
+                (line) => line.id == _session.detail.lineId,
+              ),
+            );
+          }
+        default:
+          break;
+      }
+      _groupIndex = (_panelIndex ~/ episodeGroupSize).clamp(
+        0,
+        math.max(0, _groupCount - 1),
+      );
+      final row = (_panelIndex - _groupStart) ~/ 2;
+      if (row < _panelTop) _panelTop = row;
+      if (row >= _panelTop + _panelRows) {
+        _panelTop = row - _panelRows + 1;
+      }
+    });
+    return KeyEventResult.handled;
+  }
+
+  KeyEventResult _key(FocusNode _, KeyEvent event) {
+    if (event is KeyUpEvent || _session.error != null) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final down = event is KeyDownEvent;
+    switch (key) {
+      case LogicalKeyboardKey.mediaPlayPause || LogicalKeyboardKey.space:
+        if (down) _session.togglePlayback();
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.mediaPlay || LogicalKeyboardKey.mediaPause:
+        if (down &&
+            _session.player.state.playing !=
+                (key == LogicalKeyboardKey.mediaPlay)) {
+          _session.togglePlayback();
+        }
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.mediaTrackNext:
+        if (down) _episode(1);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.mediaTrackPrevious:
+        if (down) _episode(-1);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.mediaFastForward:
+        _step(10);
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.mediaRewind:
+        _step(-10);
+        return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.contextMenu) {
+      if (down && _menu == null) {
+        if (_panel) {
+          _closePanel();
+        } else {
+          _openPanel();
+        }
+      }
+      return KeyEventResult.handled;
+    }
+    if (_menu case final menu?) return _menuKey(menu, key);
+    if (_panel) return _panelKey(key, down);
+    final horizontal = key == LogicalKeyboardKey.arrowLeft
+        ? -1
+        : key == LogicalKeyboardKey.arrowRight
+        ? 1
+        : 0;
+    if (!_visible) {
+      if (horizontal != 0) {
+        _step(horizontal * 10);
+        return KeyEventResult.handled;
+      }
+      if (_arrows.contains(key) || _confirms.contains(key)) {
+        if (down) _reveal();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    _scheduleHide();
+    final node = FocusManager.instance.primaryFocus;
+    if (node == _bar) {
+      if (horizontal != 0) {
+        _step(horizontal * 10);
+      } else if (key == LogicalKeyboardKey.arrowDown) {
+        _play.requestFocus();
+      } else if (_confirms.contains(key)) {
+        if (down) _session.togglePlayback();
+      } else if (key != LogicalKeyboardKey.arrowUp) {
+        return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
+    if (!_arrows.contains(key)) return KeyEventResult.ignored;
+    if (node != null && _row.contains(node)) {
+      if (horizontal != 0) {
+        _moveInRow(node, horizontal);
+      } else if (key == LogicalKeyboardKey.arrowUp) {
+        _bar.requestFocus();
+      }
+    } else {
+      _play.requestFocus();
+    }
+    return KeyEventResult.handled;
+  }
+
+  KeyEventResult _menuKey(_Menu menu, LogicalKeyboardKey key) {
+    if (!_arrows.contains(key)) return KeyEventResult.ignored;
+    // 倍速菜单左右键自定义倍速（步进 0.05，菜单不关，实时生效）。
+    if (menu == _Menu.speed &&
+        (key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight)) {
+      final delta = key == LogicalKeyboardKey.arrowRight
+          ? customSpeedStep
+          : -customSpeedStep;
+      unawaited(_change(() => _session.setSpeed(_session.speed + delta)));
+      return KeyEventResult.handled;
+    }
+    final count = _values(menu).length;
+    final index = _options.indexWhere((node) => node.hasPrimaryFocus);
+    final step = key == LogicalKeyboardKey.arrowUp
+        ? -1
+        : key == LogicalKeyboardKey.arrowDown
+        ? 1
+        : 0;
+    final target = index < 0 ? 0 : (index + step).clamp(0, count - 1).toInt();
+    _options[target].requestFocus();
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = playerTheme(context, television: true);
+    return Theme(
+      data: dark,
+      child: ListenableBuilder(
+        listenable: _session,
+        builder: (context, _) {
+          final failed = _session.error != null;
+          return PopScope(
+            canPop: failed || !_visible && _menu == null && !_panel,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop) _back();
+            },
+            child: Focus(
+              focusNode: _surface,
+              autofocus: true,
+              onKeyEvent: _key,
+              child: Scaffold(
+                backgroundColor: Colors.black,
+                body: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    PlayerVideo(
+                      key: ValueKey(_session.player),
+                      handle: widget.handle,
+                      player: _session.player,
+                      fit: _session.videoFit,
+                    ),
+                    DanmakuOverlay(
+                      controller: _session.danmaku,
+                      video: _session.videoSize,
+                      fit: _session.videoFit,
+                      style: _session.danmakuStyle,
+                    ),
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: failed ? null : _tapSurface,
+                        onDoubleTap: failed ? null : _doubleTapSurface,
+                      ),
+                    ),
+                    FadePresence(
+                      duration: Motion.medium,
+                      child: _session.loading
+                          ? PlaybackLoading(session: _session)
+                          : null,
+                    ),
+                    FadePresence(
+                      duration: Motion.medium,
+                      child: _session.ready && _session.stalled
+                          ? const Center(child: CircularProgressIndicator())
+                          : null,
+                    ),
+                    FadePresence(
+                      child: !_visible && _seekShown
+                          ? const _Shade(top: false)
+                          : null,
+                    ),
+                    FadePresence(
+                      child: !_visible && _seekShown ? _bubble() : null,
+                    ),
+                    if (!_visible && _seekShown)
+                      _progress(bottom: 27, focusable: false),
+                    ExcludeFocus(
+                      excluding: !_visible || failed,
+                      child: Visibility(
+                        visible: _visible,
+                        maintainState: true,
+                        child: _controls(context),
+                      ),
+                    ),
+                    if (_panel && !failed) _episodePanel(),
+                    if (_session.saveWarning case final warning?)
+                      _saveWarning(warning),
+                    if (_session.error case final error?)
+                      PlaybackFailure(
+                        session: _session,
+                        error: error,
+                        retryFocus: _retry,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _controls(BuildContext context) {
+    final playing = _session.player.state.playing;
+    final menu = _menu;
+    final preferences = _session.preferences;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const _Shade(top: true),
+        const _Shade(top: false),
+        Positioned(
+          left: televisionInset,
+          right: televisionInset,
+          top: 27,
+          child: Row(
+            spacing: 24,
+            children: [
+              Expanded(
+                child: Text(
+                  '${_session.detail.drama.title} ${_session.episode.label}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 24,
+                    fontWeight: FontWeight.w700,
+                    height: 1.3,
+                    shadows: [Shadow(color: Color(0x66000000), blurRadius: 3)],
+                  ),
+                ),
+              ),
+              if (_visible &&
+                  (preferences.showNetworkSpeed || preferences.showClock)) ...[
+                Row(
+                  spacing: 16,
+                  children: [
+                    if (preferences.showNetworkSpeed)
+                      NetworkSpeedText(session: _session, style: _statusStyle),
+                    if (preferences.showClock)
+                      const ClockText(style: _statusStyle),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        _progress(bottom: 109, focusable: true),
+        Positioned(
+          left: televisionInset,
+          right: televisionInset,
+          bottom: 27,
+          height: 66,
+          child: Row(
+            children: [
+              _capsule([
+                _round(
+                  _previous,
+                  Icons.skip_previous_rounded,
+                  tr('上一集'),
+                  () => _episode(-1),
+                ),
+                _round(
+                  _play,
+                  playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  playing ? tr('暂停') : tr('播放'),
+                  _session.togglePlayback,
+                  strong: true,
+                ),
+                _round(
+                  _next,
+                  Icons.skip_next_rounded,
+                  tr('下一集'),
+                  () => _episode(1),
+                ),
+              ]),
+              const Spacer(),
+              _capsule([
+                if (_session.danmakuSupported)
+                  _pill(
+                    _danmaku,
+                    _session.danmakuEnabled ? tr('弹幕 开') : tr('弹幕 关'),
+                    _session.danmakuEnabled ? tr('关闭弹幕') : tr('打开弹幕'),
+                    () => unawaited(_change(_session.toggleDanmaku)),
+                    color: _session.danmakuEnabled ? V3.switchOn : null,
+                  ),
+                CompositedTransformTarget(
+                  link: _links[_Menu.speed]!,
+                  child: _pill(
+                    _speed,
+                    speedLabel(_session.speed),
+                    tr('倍速'),
+                    () => _openMenu(_Menu.speed),
+                  ),
+                ),
+                CompositedTransformTarget(
+                  link: _links[_Menu.quality]!,
+                  child: _pill(
+                    _quality,
+                    _session.qualityLabel,
+                    tr('清晰度'),
+                    () => _openMenu(_Menu.quality),
+                  ),
+                ),
+                if (!_session.audio)
+                  CompositedTransformTarget(
+                    link: _links[_Menu.fit]!,
+                    child: _pill(
+                      _fit,
+                      tr('比例 {0}', [_session.videoFit.label]),
+                      tr('画面比例'),
+                      () => _openMenu(_Menu.fit),
+                    ),
+                  ),
+                _pill(
+                  _episodesButton,
+                  tr('选集'),
+                  tr('选集'),
+                  _openPanel,
+                  icon: Icons.format_list_bulleted_rounded,
+                ),
+              ]),
+            ],
+          ),
+        ),
+        if (menu != null)
+          Positioned(
+            left: 0,
+            top: 0,
+            child: CompositedTransformFollower(
+              link: _links[menu]!,
+              showWhenUnlinked: false,
+              targetAnchor: Alignment.topRight,
+              followerAnchor: Alignment.bottomRight,
+              offset: const Offset(0, -20),
+              child: _MenuEnter(key: ValueKey(menu), child: _menuBody(menu)),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 双玻璃胶囊控制条（左播放控制、右弹幕/倍速/清晰度/比例/选集）。
+  Widget _capsule(List<Widget> children) => V3Glass(
+    radius: V3.radiusPill,
+    color: V3.glass,
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        spacing: 12,
+        children: children,
+      ),
+    ),
+  );
+
+  static const _statusStyle = TextStyle(
+    color: Colors.white,
+    fontSize: 24,
+    fontWeight: FontWeight.w600,
+    height: 1.3,
+    fontFeatures: [FontFeature.tabularFigures()],
+    shadows: [Shadow(color: Color(0x99000000), blurRadius: 3)],
+  );
+
+  Widget _bubble() {
+    final forward = _seekOffset >= 0;
+    return Align(
+      alignment: const Alignment(0, -.07),
+      child: Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: .55),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 8,
+          children: [
+            Icon(
+              forward ? Icons.fast_forward_rounded : Icons.fast_rewind_rounded,
+              size: 24,
+              color: Colors.white,
+            ),
+            Text(
+              tr('{0} {1} 秒', [
+                forward ? tr('快进') : tr('快退'),
+                _seekOffset.abs(),
+              ]),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _progress({required double bottom, required bool focusable}) =>
+      Positioned(
+        left: televisionInset,
+        right: televisionInset,
+        bottom: bottom,
+        height: 28,
+        child: PlaybackProgressBuilder(
+          player: _session.player,
+          active: !focusable || _visible,
+          builder: (context) => ListenableBuilder(
+            listenable: _bar,
+            builder: (context, _) => _progressRow(
+              focused: focusable && _bar.hasPrimaryFocus,
+              focusable: focusable,
+            ),
+          ),
+        ),
+      );
+
+  Widget _progressRow({required bool focused, required bool focusable}) {
+    final state = _session.player.state;
+    final duration = state.duration;
+    final total = duration.inMilliseconds;
+    final position = _seekTarget ?? state.position;
+    double fraction(Duration value) =>
+        total > 0 ? (value.inMilliseconds / total).clamp(0.0, 1.0) : 0.0;
+    final played = fraction(position);
+    final thickness = focused
+        ? 8.0
+        : _seekShown
+        ? 6.0
+        : 4.0;
+    final knob = focused
+        ? 20.0
+        : _seekShown
+        ? 14.0
+        : 0.0;
+    const clock = TextStyle(
+      color: Colors.white,
+      fontSize: 16,
+      fontFeatures: [FontFeature.tabularFigures()],
+    );
+    final track = LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final x = width * played;
+        final bar = Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.centerLeft,
+          children: [
+            Container(
+              height: thickness,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: .22),
+                borderRadius: BorderRadius.circular(thickness / 2),
+              ),
+            ),
+            Container(
+              width: width * fraction(state.buffer),
+              height: thickness,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: .38),
+                borderRadius: BorderRadius.circular(thickness / 2),
+              ),
+            ),
+            Container(
+              width: x,
+              height: thickness,
+              decoration: BoxDecoration(
+                color: V3.pillWhite,
+                borderRadius: BorderRadius.circular(thickness / 2),
+              ),
+            ),
+            if (knob > 0)
+              Positioned(
+                left: x - knob / 2,
+                child: Container(
+                  width: knob,
+                  height: knob,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    shape: BoxShape.circle,
+                    boxShadow: focused
+                        ? [
+                            BoxShadow(
+                              color: Colors.white.withValues(alpha: .45),
+                              spreadRadius: 5,
+                            ),
+                          ]
+                        : null,
+                  ),
+                ),
+              ),
+            if (focused)
+              Positioned(
+                left: x,
+                bottom: 24,
+                child: FractionalTranslation(
+                  translation: const Offset(-.5, 0),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(8),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x59000000),
+                          blurRadius: 14,
+                          offset: Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      formatClock(position),
+                      style: const TextStyle(
+                        color: Color(0xFF111111),
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+        if (!focusable) return bar;
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) => _commitPointerSeek(
+            _seekFraction(details.localPosition.dx, width),
+          ),
+          onHorizontalDragStart: (details) =>
+              _previewSeekAt(details.localPosition.dx, width),
+          onHorizontalDragUpdate: (details) =>
+              _previewSeekAt(details.localPosition.dx, width),
+          onHorizontalDragEnd: (_) => _commitPointerSeek(),
+          onHorizontalDragCancel: () => setState(() {
+            _seekTarget = null;
+            _seekShown = false;
+          }),
+          child: bar,
+        );
+      },
+    );
+    return Row(
+      spacing: 16,
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48),
+          child: Text(
+            formatClock(position),
+            style: clock.copyWith(fontWeight: FontWeight.w600),
+          ),
+        ),
+        Expanded(
+          child: focusable
+              ? Semantics(
+                  label: tr('播放进度'),
+                  value: formatClock(position),
+                  child: Focus(focusNode: _bar, child: track),
+                )
+              : track,
+        ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 48),
+          child: Text(
+            formatClock(duration),
+            textAlign: TextAlign.right,
+            style: clock.copyWith(color: Colors.white.withValues(alpha: .72)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _control(
+    FocusNode node,
+    String label,
+    VoidCallback onPressed, {
+    required ShapeBorder shape,
+    required Widget Function(bool focused, bool enabled) builder,
+  }) {
+    final enabled = _enabled(node);
+    return Semantics(
+      label: label,
+      button: true,
+      enabled: enabled,
+      excludeSemantics: true,
+      child: ListenableBuilder(
+        listenable: node,
+        builder: (context, _) {
+          final focused = enabled && node.hasPrimaryFocus;
+          return AnimatedScale(
+            scale: focused ? 1.08 : 1,
+            duration: Motion.of(context, const Duration(milliseconds: 120)),
+            curve: Motion.enter,
+            child: InkWell(
+              focusNode: node,
+              canRequestFocus: enabled,
+              onTap: enabled
+                  ? () {
+                      onPressed();
+                      if (_menu == null && _visible) _scheduleHide();
+                    }
+                  : null,
+              customBorder: shape,
+              focusColor: Colors.transparent,
+              hoverColor: Colors.transparent,
+              highlightColor: Colors.transparent,
+              splashColor: Colors.transparent,
+              child: builder(focused, enabled),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Decoration _look(bool focused, bool enabled, ShapeBorder shape, double rest) {
+    return ShapeDecoration(
+      shape: shape,
+      color: focused
+          ? V3.pillWhite
+          : Colors.white.withValues(alpha: enabled ? rest : .06),
+      shadows: focused
+          ? const [
+              BoxShadow(
+                color: Color(0x73000000),
+                blurRadius: 20,
+                offset: Offset(0, 6),
+              ),
+            ]
+          : null,
+    );
+  }
+
+  Color _ink(bool focused, bool enabled, [Color? color]) {
+    if (focused) return V3.onPillWhite;
+    if (!enabled) return Colors.white.withValues(alpha: .3);
+    return color ?? Colors.white;
+  }
+
+  Widget _round(
+    FocusNode node,
+    IconData icon,
+    String label,
+    VoidCallback onPressed, {
+    bool strong = false,
+  }) {
+    const shape = CircleBorder();
+    return _control(
+      node,
+      label,
+      onPressed,
+      shape: shape,
+      builder: (focused, enabled) => AnimatedContainer(
+        duration: Motion.of(context, const Duration(milliseconds: 120)),
+        width: 52,
+        height: 52,
+        decoration: _look(focused, enabled, shape, strong ? .22 : .14),
+        child: ToggleIconSwitcher(
+          child: Icon(
+            icon,
+            key: ValueKey(icon),
+            size: strong ? 24 : 22,
+            color: _ink(focused, enabled),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _pill(
+    FocusNode node,
+    String text,
+    String label,
+    VoidCallback onPressed, {
+    Color? color,
+    IconData? icon,
+  }) {
+    const shape = StadiumBorder();
+    return _control(
+      node,
+      label,
+      onPressed,
+      shape: shape,
+      builder: (focused, enabled) => AnimatedContainer(
+        duration: Motion.of(context, const Duration(milliseconds: 120)),
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        alignment: Alignment.center,
+        decoration: _look(focused, enabled, shape, .14),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 6,
+          children: [
+            if (icon != null)
+              Icon(icon, size: 19, color: _ink(focused, enabled, color)),
+            Text(
+              text,
+              style: TextStyle(
+                color: _ink(focused, enabled, color),
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _menuBody(_Menu menu) {
+    final values = _values(menu);
+    final selected = _selected(menu);
+    String label(Object value) => switch (menu) {
+      _Menu.speed => speedLabel(value as double),
+      _Menu.quality => value == 0 ? tr('自动') : '${value}P',
+      _Menu.fit => (value as VideoFit).label,
+    };
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: V3.bgCard.withValues(alpha: .95),
+        borderRadius: BorderRadius.circular(V3.radiusCard),
+        border: Border.all(color: V3.glassCardBorder),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x80000000),
+            blurRadius: 32,
+            offset: Offset(0, 12),
+          ),
+        ],
+      ),
+      child: IntrinsicWidth(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 2,
+          children: [
+            for (final (index, value) in values.indexed)
+              ListenableBuilder(
+                listenable: _options[index],
+                builder: (context, _) {
+                  final focused = _options[index].hasPrimaryFocus;
+                  final current = value == selected;
+                  final color = focused
+                      ? V3.onPillWhite
+                      : current
+                      ? V3.textPrimary
+                      : Colors.white.withValues(alpha: .88);
+                  return Semantics(
+                    label: label(value),
+                    selected: current,
+                    button: true,
+                    excludeSemantics: true,
+                    child: InkWell(
+                      focusNode: _options[index],
+                      onTap: () => _pick(menu, value),
+                      borderRadius: BorderRadius.circular(10),
+                      focusColor: Colors.transparent,
+                      hoverColor: Colors.transparent,
+                      highlightColor: Colors.transparent,
+                      splashColor: Colors.transparent,
+                      child: Container(
+                        height: 44,
+                        padding: const EdgeInsets.fromLTRB(12, 0, 18, 0),
+                        decoration: BoxDecoration(
+                          color: focused ? V3.pillWhite : null,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          spacing: 8,
+                          children: [
+                            SizedBox(
+                              width: 18,
+                              child: current
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      size: 18,
+                                      color: color,
+                                    )
+                                  : null,
+                            ),
+                            Text(
+                              label(value),
+                              style: TextStyle(
+                                color: color,
+                                fontSize: 17,
+                                fontWeight: current || focused
+                                    ? FontWeight.w600
+                                    : FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            if (menu == _Menu.speed)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                child: Text(
+                  tr('自定义 {0} · ←→ 调节', [speedLabel(_session.speed)]),
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: .72),
+                    fontSize: 14,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _episodePanel() {
+    final episodes = _session.detail.episodes;
+    final named = episodesNamed(episodes);
+    final rows = ((_groupEnd - _groupStart) + 1) ~/ 2;
+    const cellHeight = 46.0;
+    const gap = 8.0;
+    return Positioned(
+      right: 32,
+      top: 84,
+      bottom: 118,
+      width: 356,
+      child: _MenuEnter(
+        key: const ValueKey('episodes'),
+        child: Focus(
+          focusNode: _panelFocus,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+            decoration: BoxDecoration(
+              color: V3.bgCard.withValues(alpha: .92),
+              borderRadius: BorderRadius.circular(V3.radiusCard),
+              border: Border.all(color: V3.glassCardBorder),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x80000000),
+                  blurRadius: 32,
+                  offset: Offset(0, 12),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  spacing: 10,
+                  children: [
+                    Text(
+                      tr('选集'),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 25,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (_panelTop > 0)
+                      const Text(
+                        '▲',
+                        style: TextStyle(color: Colors.white54, fontSize: 10),
+                      ),
+                    Text(
+                      tr('共 {0} 集', [episodes.length]),
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: .65),
+                        fontSize: 15,
+                      ),
+                    ),
+                    if (_panelTop + _panelRows < rows)
+                      const Text(
+                        '▼',
+                        style: TextStyle(color: Colors.white54, fontSize: 10),
+                      ),
+                  ],
+                ),
+                if (_grouped) ...[
+                  const SizedBox(height: 12),
+                  _groupChips(episodes),
+                ],
+                const SizedBox(height: 14),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final visible = math.max(
+                        1,
+                        ((constraints.maxHeight + gap) / (cellHeight + gap))
+                            .floor(),
+                      );
+                      _panelRows = visible;
+                      var top = _panelTop
+                          .clamp(0, math.max(0, rows - visible))
+                          .toInt();
+                      final focusRow = (_panelIndex - _groupStart) ~/ 2;
+                      if (focusRow < top) top = focusRow;
+                      if (focusRow >= top + visible) {
+                        top = focusRow - visible + 1;
+                      }
+                      _panelTop = top;
+                      return Column(
+                        spacing: gap,
+                        children: [
+                          for (
+                            var row = top;
+                            row < math.min(rows, top + visible);
+                            row++
+                          )
+                            Row(
+                              spacing: 10,
+                              children: [
+                                for (var column = 0; column < 2; column++)
+                                  Expanded(
+                                    child:
+                                        _groupStart + row * 2 + column <
+                                            _groupEnd
+                                        ? _episodeCell(
+                                            _groupStart + row * 2 + column,
+                                            named: named,
+                                            height: cellHeight,
+                                          )
+                                        : const SizedBox.shrink(),
+                                  ),
+                              ],
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Divider(height: 1, color: Colors.white.withValues(alpha: .1)),
+                const SizedBox(height: 12),
+                Row(
+                  spacing: 10,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Text(
+                        tr('片源'),
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: .65),
+                          fontSize: 15,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: _hasLines
+                          ? Wrap(
+                              spacing: V3.chipGapTv,
+                              runSpacing: V3.chipGapTv,
+                              children: [
+                                for (final (index, line)
+                                    in _session.detail.playLines.indexed)
+                                  _panelChip(
+                                    line.name,
+                                    selected: line.id == _session.detail.lineId,
+                                    focused:
+                                        _panelZone == 1 && _lineIndex == index,
+                                    onTap: () {
+                                      setState(() => _panelZone = 1);
+                                      _panelFocus.requestFocus();
+                                      _pickLine(index);
+                                    },
+                                  ),
+                              ],
+                            )
+                          : Align(
+                              alignment: Alignment.centerLeft,
+                              child: _panelChip(
+                                SourceSite.byId(
+                                  _session.detail.drama.source,
+                                ).name,
+                                selected: true,
+                                focused: false,
+                              ),
+                            ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  GlobalKey _groupKey(int group) {
+    while (_groupKeys.length <= group) {
+      _groupKeys.add(GlobalKey());
+    }
+    return _groupKeys[group];
+  }
+
+  /// 选集分组胶囊行（1-20 / 21-40…）：遥控上到此行左右切组，
+  /// 确认/下回网格；点按同样切换。选中组自动滚入可见区。
+  Widget _groupChips(List<Episode> episodes) {
+    if (_groupChipRevealed == _groupIndex) {
+      // 已滚入可见区，避免播放进度刷新时反复滚动胶囊行。
+    } else {
+      _groupChipRevealed = _groupIndex;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = _groupKey(_groupIndex).currentContext;
+        if (!mounted || target == null) return;
+        Scrollable.maybeOf(
+          target,
+          axis: Axis.horizontal,
+        )?.position.ensureVisible(
+          target.findRenderObject()!,
+          alignment: .5,
+          duration: const Duration(milliseconds: 200),
+        );
+      });
+    }
+    return SizedBox(
+      height: V3.chipRowHeightTv,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _groupCount,
+        separatorBuilder: (_, _) => const SizedBox(width: V3.chipGapTv),
+        itemBuilder: (context, group) => KeyedSubtree(
+          key: _groupKey(group),
+          child: _panelChip(
+            episodeGroupLabel(episodes, group),
+            selected: group == _groupIndex,
+            focused: _panelZone == 3 && _groupIndex == group,
+            onTap: () {
+              setState(() {
+                _panelZone = 3;
+                _selectGroup(group);
+              });
+              _panelFocus.requestFocus();
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 片源/分组胶囊：选中白底黑字，未选玻璃胶囊，焦点放大+描边。
+  Widget _panelChip(
+    String text, {
+    required bool selected,
+    required bool focused,
+    VoidCallback? onTap,
+  }) => GestureDetector(
+    onTap: onTap,
+    child: AnimatedScale(
+      scale: focused ? V3.focusScale : 1,
+      duration: V3.short,
+      curve: V3.ease,
+      child: Container(
+        height: V3.chipHeightTv,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: V3.chipPaddingHTv),
+        decoration: BoxDecoration(
+          color: selected ? V3.pillWhite : V3.glassCard,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: focused
+                ? selected
+                      ? V3.onPillWhite
+                      : Colors.white
+                : selected
+                ? Colors.transparent
+                : V3.glassCardBorder,
+            width: focused ? V3.focusStroke : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              text,
+              style: TextStyle(
+                fontSize: V3.fontChipTv,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w600,
+                color: selected ? V3.onPillWhite : V3.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _episodeCell(
+    int index, {
+    required bool named,
+    required double height,
+  }) {
+    final episode = _session.detail.episodes[index];
+    final current = index == _session.index;
+    final focused = _panelZone == 0 && _panelIndex == index;
+    final watched = index < _session.index;
+    return Semantics(
+      label: episode.label,
+      selected: current,
+      button: true,
+      excludeSemantics: true,
+      child: GestureDetector(
+        onTap: () => _pickEpisode(index),
+        child: AnimatedScale(
+          scale: focused ? 1.04 : 1,
+          duration: Motion.of(context, const Duration(milliseconds: 120)),
+          curve: Motion.enter,
+          child: Container(
+            height: height,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: current ? V3.pillWhite : V3.glassCard,
+              borderRadius: BorderRadius.circular(14),
+              border: focused
+                  ? Border.all(
+                      color: current ? V3.onPillWhite : Colors.white,
+                      width: 2,
+                    )
+                  : current
+                  ? null
+                  : Border.all(color: V3.glassCardBorder),
+              boxShadow: focused
+                  ? const [
+                      BoxShadow(
+                        color: Color(0x73000000),
+                        blurRadius: 18,
+                        offset: Offset(0, 6),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              spacing: 5,
+              children: [
+                if (current)
+                  const Icon(
+                    Icons.play_arrow_rounded,
+                    size: 18,
+                    color: V3.onPillWhite,
+                  ),
+                Flexible(
+                  child: Text(
+                    named ? episode.label : '${episode.number}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: current
+                          ? V3.onPillWhite
+                          : watched
+                          ? Colors.white.withValues(alpha: .45)
+                          : Colors.white.withValues(alpha: .88),
+                      fontSize: named ? 15 : 17,
+                      fontWeight: current || focused
+                          ? FontWeight.w600
+                          : FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (episode.vip)
+                  const Text(
+                    'VIP',
+                    style: TextStyle(
+                      color: V3.rating,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _saveWarning(String warning) => Positioned(
+    top: 27,
+    left: televisionInset,
+    right: televisionInset,
+    child: Align(
+      alignment: Alignment.topCenter,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xE6322424),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          warning,
+          style: const TextStyle(color: Colors.white, fontSize: 16),
+        ),
+      ),
+    ),
+  );
+}
+
+class _Shade extends StatelessWidget {
+  const _Shade({required this.top});
+  final bool top;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: Align(
+      alignment: top ? Alignment.topCenter : Alignment.bottomCenter,
+      child: SizedBox(
+        width: double.infinity,
+        height: top ? 130 : 190,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: top
+                  ? const [Color(0xA6000000), Color(0x00000000)]
+                  : const [Color(0x00000000), Color(0xB3000000)],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _MenuEnter extends StatelessWidget {
+  const _MenuEnter({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final duration = Motion.of(context, Motion.medium);
+    if (duration == Duration.zero) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: duration,
+      curve: Motion.enter,
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(24 * (1 - t), 0),
+          child: child,
+        ),
+      ),
+      child: child,
+    );
+  }
+}

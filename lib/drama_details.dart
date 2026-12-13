@@ -1,0 +1,214 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'core_bridge.dart';
+import 'follow_state.dart';
+import 'local_store.dart';
+import 'models.dart';
+
+class DramaDetails extends ChangeNotifier {
+  DramaDetails(this.repository, this.store, Drama drama)
+    : _drama = repository.catalogUpdates.current(drama),
+      _epoch = store.profileEpoch {
+    store.addListener(_onStoreChanged);
+    load();
+  }
+  final AppRepository repository;
+  final LocalStore store;
+  final int _epoch;
+  Drama _drama;
+  List<Episode> _episodes = const [];
+  List<PlayLine> _playLines = const [];
+  String _lineId = '';
+  List<DramaSeason> _seasons = const [];
+  String _warning = '';
+  String? _error;
+  String _errorCode = '';
+  bool _loading = false;
+  bool _seasonsLoaded = false;
+  int _group = 0;
+  int _generation = 0;
+  bool _disposed = false;
+
+  Drama get drama => _drama;
+  List<Episode> get episodes => _episodes;
+  List<PlayLine> get playLines => _playLines;
+  String get lineId => _lineId;
+
+  /// 切换播放线路：选集随线路更新，并记住选择。
+  void selectLine(String lineId) {
+    if (lineId == _lineId) return;
+    final line = _playLines.where((item) => item.id == lineId).firstOrNull;
+    if (line == null) return;
+    _lineId = line.id;
+    _episodes = line.episodes;
+    _group = groupCount == 0 ? 0 : resumeIndex ~/ episodeGroupSize;
+    unawaited(store.setPlayLine(_drama.id, line.id).catchError((_) => false));
+    _notify();
+  }
+
+  List<DramaSeason> get seasons => _seasons;
+  String get warning => _warning;
+  String? get error => _error;
+  String get errorCode => _errorCode;
+  bool get loading => _loading;
+  bool get allowed =>
+      store.profileEpoch == _epoch && store.allowsSource(_drama.source);
+  WatchEntry? get watch => allowed ? store.watched(_drama.id) : null;
+  int get resumeIndex => resumeEpisodeIndex(_episodes, watch);
+  int? get currentIndex {
+    final number = watch?.episode;
+    final index = _episodes.indexWhere((episode) => episode.number == number);
+    return index < 0 ? null : index;
+  }
+
+  int get groupCount => (_episodes.length / episodeGroupSize).ceil();
+  int get group => _group;
+  List<Episode> get groupEpisodes => episodesIn(_group);
+
+  List<Episode> episodesIn(int group) =>
+      _episodes.skip(group * episodeGroupSize).take(episodeGroupSize).toList();
+
+  String groupLabel(int group) => episodeGroupLabel(_episodes, group);
+
+  void selectGroup(int group) {
+    if (group == _group || group < 0 || group >= groupCount) return;
+    _group = group;
+    _notify();
+  }
+
+  Future<void> load() async {
+    if (!allowed) return;
+    final generation = ++_generation;
+    _loading = true;
+    _error = null;
+    _errorCode = '';
+    _notify();
+    if (!_seasons.any((season) => season.drama.id == _drama.id)) {
+      _seasonsLoaded = false;
+      unawaited(_loadSeasons(generation));
+    }
+    try {
+      final detail = await repository.detail(_drama);
+      if (!_current(generation)) return;
+      _drama = repository.catalogUpdates.current(_drama).merge(detail.drama);
+      _playLines = detail.playLines;
+      final remembered = store.playLineOf(_drama.id);
+      final line =
+          _playLines.where((item) => item.id == remembered).firstOrNull ??
+          _playLines.firstOrNull;
+      _lineId = line?.id ?? '';
+      _episodes = line?.episodes ?? detail.episodes;
+      _warning = detail.warning;
+      _group = groupCount == 0 ? 0 : resumeIndex ~/ episodeGroupSize;
+      _loading = false;
+      _notify();
+      repository.catalogUpdates.publish(_drama, retryCover: true);
+      unawaited(store.refreshDrama(_drama).catchError((Object _) {}));
+      unawaited(_supplement(generation));
+    } catch (error) {
+      if (!_current(generation)) return;
+      _error = error is AppFailure ? error.message : error.toString();
+      _errorCode = error is AppFailure ? error.code : '';
+      _loading = false;
+      _notify();
+      repository.catalogUpdates.publish(_drama, retryCover: true);
+    }
+  }
+
+  Future<void> _loadSeasons(int generation) async {
+    try {
+      final seasons = await repository.seasons(_drama);
+      if (!_current(generation)) return;
+      _seasons = seasons;
+      _seasonsLoaded = true;
+      _notify();
+      _seedFollowSeasons();
+    } catch (_) {}
+  }
+
+  void _seedFollowSeasons() {
+    if (!_seasonsLoaded || !allowed) return;
+    if (_seasons.isEmpty) {
+      if (!SourceSite.byId(_drama.source).seasons ||
+          !store.isFavorite(_drama.id)) {
+        return;
+      }
+      final state = store.following(_drama.id);
+      if (state == null ||
+          (state.seasonsSeeded &&
+              state.seasonsCataloged &&
+              state.seriesCatalog.isEmpty)) {
+        return;
+      }
+      unawaited(
+        store
+            .observeFollowSeasons(_drama.id, const [], baseline: true)
+            .catchError((Object _) {}),
+      );
+      return;
+    }
+    final catalog = catalogFromDramaSeasons(_seasons);
+    final targets = <String, List<DramaSeason>>{};
+    for (final season in _seasons) {
+      final id = season.drama.id;
+      if (!store.isFavorite(id)) continue;
+      final state = store.following(id);
+      if (state == null) continue;
+      if (!state.seasonsSeeded ||
+          !state.seasonsCataloged ||
+          !sameSeriesCatalog(state.seriesCatalog, catalog)) {
+        targets[id] = _seasons;
+      }
+    }
+    if (targets.isEmpty) return;
+    unawaited(
+      store
+          .observeFollowSeasonsBatch(targets, baseline: true)
+          .catchError((Object _) {}),
+    );
+  }
+
+  void _onStoreChanged() {
+    _seedFollowSeasons();
+    _notify();
+  }
+
+  Future<void> selectSeason(DramaSeason season) async {
+    if (!allowed || season.drama.id == _drama.id) return;
+    _drama = repository.catalogUpdates.current(season.drama);
+    _episodes = const [];
+    _playLines = const [];
+    _lineId = '';
+    _warning = '';
+    _group = 0;
+    _notify();
+    await load();
+  }
+
+  Future<void> _supplement(int generation) async {
+    try {
+      final fresh = await repository.supplementMetadata(_drama);
+      if (fresh == null || !_current(generation)) return;
+      _drama = _drama.merge(fresh);
+      _notify();
+      repository.catalogUpdates.publish(_drama);
+      await store.refreshDrama(_drama);
+    } catch (_) {}
+  }
+
+  bool _current(int generation) =>
+      !_disposed && generation == _generation && allowed;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    store.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+}

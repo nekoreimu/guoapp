@@ -1,0 +1,25 @@
+import 'app_language.dart';
+import 'catalog_sort.dart';
+import 'models.dart';
+
+enum WatchPeriod {
+  today('今天'),
+  yesterday('昨天'),
+  earlier('更早');
+
+  const WatchPeriod(this._label);
+  final String _label;
+  String get label => tr(_label);
+
+  static WatchPeriod of(DateTime watched, DateTime now) {
+    final local = watched.toLocal();
+    if (!local.isBefore(DateTime(now.year, now.month, now.day))) return today;
+    if (!local.isBefore(DateTime(now.year, now.month, now.day - 1))) {
+      return yesterday;
+    }
+    return earlier;
+  }
+}
+
+bool matchesWatchTitle(WatchEntry entry, String query) =>
+    matchesTitle(entry.drama.title, query);

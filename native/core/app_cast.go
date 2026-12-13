@@ -1,0 +1,600 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/net/html/charset"
+)
+
+type castDevice struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	control string
+	service string
+	// RenderingControl（音量/静音），部分设备没有，缺失时为空。
+	renderingControl string
+	renderingService string
+}
+
+type nativeCast struct {
+	mu      sync.Mutex
+	devices map[string]castDevice
+	device  castDevice
+	token   string
+	active  bool
+	// 上次成功设置的设备音量，GetVolume 不可用时作增减基准；-1 为未知。
+	volume int
+}
+
+type castDescriptionDevice struct {
+	Name     string `xml:"friendlyName"`
+	Services []struct {
+		Type    string `xml:"serviceType"`
+		Control string `xml:"controlURL"`
+	} `xml:"serviceList>service"`
+	Devices []castDescriptionDevice `xml:"deviceList>device"`
+}
+
+type castDescription struct {
+	URLBase string                `xml:"URLBase"`
+	Device  castDescriptionDevice `xml:"device"`
+}
+
+var castClient = &http.Client{
+	Timeout: 6 * time.Second,
+	Transport: &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: coreDialKeepAlive}).DialContext,
+		ResponseHeaderTimeout: 5 * time.Second,
+		IdleConnTimeout:       coreIdleConnTimeout,
+	},
+}
+
+var castSearchTargets = []string{
+	"urn:schemas-upnp-org:service:AVTransport:1",
+	"urn:schemas-upnp-org:device:MediaRenderer:1",
+	"upnp:rootdevice",
+	"ssdp:all",
+}
+
+func castSearch(target string) []byte {
+	return []byte("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: " + target + "\r\n\r\n")
+}
+
+func castLocation(packet []byte) string {
+	for line := range strings.Lines(string(packet)) {
+		name, value, found := strings.Cut(line, ":")
+		if found && strings.EqualFold(strings.TrimSpace(name), "location") {
+			value = strings.TrimSpace(value)
+			if parsed, err := url.Parse(value); err == nil && parsed.Scheme == "http" && parsed.Host != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func castSearchLocations(ctx context.Context) []string {
+	bind := []net.IP{nil}
+	if addresses, err := net.InterfaceAddrs(); err == nil {
+		for _, address := range addresses {
+			if network, ok := address.(*net.IPNet); ok {
+				if ip := network.IP.To4(); ip != nil && !ip.IsLoopback() {
+					bind = append(bind, ip)
+				}
+			}
+		}
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	target := &net.UDPAddr{IP: net.IPv4(239, 255, 255, 250), Port: 1900}
+	var mu sync.Mutex
+	var group sync.WaitGroup
+	found := map[string]bool{}
+	for _, ip := range bind {
+		conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip})
+		if err != nil {
+			continue
+		}
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			defer conn.Close()
+			stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+			defer stop()
+			_ = conn.SetReadDeadline(deadline)
+			burst := func() {
+				for _, search := range castSearchTargets {
+					_, _ = conn.WriteToUDP(castSearch(search), target)
+				}
+			}
+			burst()
+			// 错峰再发一轮：刚唤醒或组播丢包的设备靠第二轮补上。
+			time.AfterFunc(900*time.Millisecond, burst)
+			buffer := make([]byte, 4096)
+			for {
+				size, _, err := conn.ReadFromUDP(buffer)
+				if err != nil {
+					return
+				}
+				if location := castLocation(buffer[:size]); location != "" {
+					mu.Lock()
+					found[location] = true
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	group.Wait()
+	locations := make([]string, 0, len(found))
+	for location := range found {
+		locations = append(locations, location)
+	}
+	return locations
+}
+
+func castFindService(device castDescriptionDevice, kind string) (string, string, bool) {
+	for _, service := range device.Services {
+		if strings.Contains(service.Type, ":service:"+kind+":") {
+			return strings.TrimSpace(service.Type), strings.TrimSpace(service.Control), true
+		}
+	}
+	for _, child := range device.Devices {
+		if service, control, found := castFindService(child, kind); found {
+			return service, control, true
+		}
+	}
+	return "", "", false
+}
+
+func castDescribe(ctx context.Context, location string) (castDevice, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, location, nil)
+	if err != nil {
+		return castDevice{}, err
+	}
+	response, err := castClient.Do(request)
+	if err != nil {
+		return castDevice{}, err
+	}
+	defer response.Body.Close()
+	var description castDescription
+	decoder := xml.NewDecoder(io.LimitReader(response.Body, 1<<20))
+	decoder.CharsetReader = charset.NewReaderLabel
+	if err := decoder.Decode(&description); err != nil {
+		return castDevice{}, err
+	}
+	service, control, found := castFindService(description.Device, "AVTransport")
+	if !found {
+		return castDevice{}, errors.New("设备不支持视频投屏")
+	}
+	renderingService, renderingControl, _ := castFindService(description.Device, "RenderingControl")
+	base, err := url.Parse(location)
+	if err != nil {
+		return castDevice{}, err
+	}
+	if declared, err := url.Parse(strings.TrimSpace(description.URLBase)); err == nil && declared.Host != "" {
+		base = declared
+	}
+	reference, err := url.Parse(control)
+	if err != nil {
+		return castDevice{}, err
+	}
+	name := strings.TrimSpace(description.Device.Name)
+	if name == "" {
+		name = base.Hostname()
+	}
+	device := castDevice{ID: location, Name: name, control: base.ResolveReference(reference).String(), service: service}
+	if renderingControl != "" {
+		if renderingReference, err := url.Parse(renderingControl); err == nil {
+			device.renderingControl = base.ResolveReference(renderingReference).String()
+			device.renderingService = renderingService
+		}
+	}
+	return device, nil
+}
+
+func (engine *nativeEngine) castDiscover(ctx context.Context) []castDevice {
+	locations := castSearchLocations(ctx)
+	if len(locations) == 0 && ctx.Err() == nil {
+		// 第一轮全灭多半是组播被丢或设备刚开机，再搜一轮。
+		locations = castSearchLocations(ctx)
+	}
+	devices := make([]castDevice, len(locations))
+	var group sync.WaitGroup
+	for index, location := range locations {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			devices[index], _ = castDescribe(ctx, location)
+		}()
+	}
+	group.Wait()
+	known := map[string]castDevice{}
+	items := []castDevice{}
+	seenControls := map[string]bool{}
+	for _, device := range devices {
+		// 同一设备会以多个描述地址应答 ssdp:all，按控制地址去重，
+		// 否则列表里同一台电视出现好几次。
+		if device.ID == "" || seenControls[device.control] {
+			continue
+		}
+		seenControls[device.control] = true
+		known[device.ID] = device
+		items = append(items, device)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
+	engine.cast.mu.Lock()
+	if engine.cast.active {
+		known[engine.cast.device.ID] = engine.cast.device
+	}
+	engine.cast.devices = known
+	engine.cast.mu.Unlock()
+	return items
+}
+
+func castEscape(value string) string {
+	var buffer bytes.Buffer
+	_ = xml.EscapeText(&buffer, []byte(value))
+	return buffer.String()
+}
+
+func castInvoke(ctx context.Context, device castDevice, action string, arguments ...string) (map[string]string, error) {
+	return castInvokeService(ctx, device, device.control, device.service, action, arguments...)
+}
+
+func castInvokeService(ctx context.Context, device castDevice, control, service, action string, arguments ...string) (map[string]string, error) {
+	var body strings.Builder
+	body.WriteString(`<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>`)
+	fmt.Fprintf(&body, `<u:%s xmlns:u="%s"><InstanceID>0</InstanceID>`, action, castEscape(service))
+	for index := 0; index+1 < len(arguments); index += 2 {
+		fmt.Fprintf(&body, "<%s>%s</%s>", arguments[index], castEscape(arguments[index+1]), arguments[index])
+	}
+	fmt.Fprintf(&body, `</u:%s></s:Body></s:Envelope>`, action)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, control, strings.NewReader(body.String()))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
+	request.Header["SOAPACTION"] = []string{`"` + service + "#" + action + `"`}
+	response, err := castClient.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("连接不上投屏设备「%s」：%w", device.Name, err)
+	}
+	defer response.Body.Close()
+	values := map[string]string{}
+	decoder := xml.NewDecoder(io.LimitReader(response.Body, 1<<20))
+	name := ""
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		switch element := token.(type) {
+		case xml.StartElement:
+			name = element.Name.Local
+		case xml.CharData:
+			if text := strings.TrimSpace(string(element)); text != "" && name != "" {
+				values[name] += text
+			}
+		case xml.EndElement:
+			name = ""
+		}
+	}
+	if response.StatusCode != http.StatusOK {
+		detail := "HTTP " + strconv.Itoa(response.StatusCode)
+		if code := values["errorCode"]; code != "" {
+			detail = "错误码 " + code + " " + values["errorDescription"]
+		}
+		return nil, fmt.Errorf("投屏设备「%s」拒绝了 %s 操作（%s）", device.Name, action, strings.TrimSpace(detail))
+	}
+	return values, nil
+}
+
+func castClock(milliseconds int64) string {
+	seconds := max(0, milliseconds) / 1000
+	return fmt.Sprintf("%d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
+}
+
+func castMilliseconds(clock string) int64 {
+	parts := strings.Split(strings.TrimSpace(clock), ":")
+	if len(parts) != 3 {
+		return 0
+	}
+	hours, hourErr := strconv.Atoi(parts[0])
+	minutes, minuteErr := strconv.Atoi(parts[1])
+	seconds, secondErr := strconv.ParseFloat(parts[2], 64)
+	if hourErr != nil || minuteErr != nil || secondErr != nil {
+		return 0
+	}
+	return int64(hours)*3600000 + int64(minutes)*60000 + int64(seconds*1000)
+}
+
+func castState(transport string) string {
+	switch transport {
+	case "PLAYING":
+		return "playing"
+	case "PAUSED_PLAYBACK":
+		return "paused"
+	case "TRANSITIONING":
+		return "loading"
+	default:
+		return "stopped"
+	}
+}
+
+func (engine *nativeEngine) castStatus(ctx context.Context, device castDevice) (map[string]any, error) {
+	transport, err := castInvoke(ctx, device, "GetTransportInfo")
+	if err != nil {
+		return nil, err
+	}
+	// 个别设备在停止/切换瞬间拒绝 GetPositionInfo（701），此时只报
+	// 播放状态、进度归零，不要让整次轮询失败触发重连提示。
+	position, _ := castInvoke(ctx, device, "GetPositionInfo")
+	return map[string]any{
+		"state":      castState(transport["CurrentTransportState"]),
+		"positionMs": castMilliseconds(position["RelTime"]),
+		"durationMs": castMilliseconds(position["TrackDuration"]),
+	}, nil
+}
+
+// castMetadata 生成 DIDL-Lite。带上封面、时长与 DLNA protocolInfo
+// 标志：不少电视没有 albumArtURI 就显示黑屏占位，没有 DLNA.ORG_OP
+// 就禁用拖动进度。字幕暂无来源（Go 侧解析出的媒体不带字幕轨），
+// 不在此伪造 sec:CaptionInfoEx。
+func castMetadata(title, address, contentType, cover string, duration time.Duration) string {
+	var metadata strings.Builder
+	metadata.WriteString(`<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/"><item id="0" parentID="-1" restricted="1"><dc:title>`)
+	metadata.WriteString(castEscape(title))
+	metadata.WriteString(`</dc:title><upnp:class>object.item.videoItem</upnp:class>`)
+	if parsed, err := url.Parse(strings.TrimSpace(cover)); err == nil &&
+		(parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != "" {
+		metadata.WriteString(`<upnp:albumArtURI dlna:profileID="JPEG_TN">` + castEscape(cover) + `</upnp:albumArtURI>`)
+	}
+	metadata.WriteString(`<res protocolInfo="http-get:*:` + contentType +
+		`:DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"`)
+	if duration > 0 {
+		metadata.WriteString(` duration="` + castClock(duration.Milliseconds()) + `"`)
+	}
+	metadata.WriteString(`>` + castEscape(address) + `</res></item></DIDL-Lite>`)
+	return metadata.String()
+}
+
+func (engine *nativeEngine) castPlay(ctx context.Context, input nativeInput) (any, error) {
+	engine.cast.mu.Lock()
+	device, known := engine.cast.devices[input.Device]
+	previous, previousToken, wasActive := engine.cast.device, engine.cast.token, engine.cast.active
+	engine.cast.mu.Unlock()
+	if !known {
+		return nil, errors.New("投屏设备已失效，请重新搜索")
+	}
+	if _, _, valid := SplitProviderDramaID(input.Drama.ID); !valid {
+		return nil, errors.New("剧集信息无效")
+	}
+	task := Task{DramaID: input.Drama.ID, DramaTitle: input.Drama.Title, Chapter: input.Chapter, Index: input.Index}
+	resolved, err := engine.downloader.resolveProviderMedia(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	var media *ProviderMedia
+	for _, option := range nativePlaybackChoices(resolved, input.Quality).media {
+		if IsProviderHTTPMediaURL(option.URL) {
+			media = &option
+			break
+		}
+	}
+	if media == nil {
+		return nil, errors.New("站源未返回有效的播放地址")
+	}
+	stream, err := engine.streamServer()
+	if err != nil {
+		return nil, err
+	}
+	control, err := url.Parse(device.control)
+	if err != nil {
+		return nil, err
+	}
+	origin, err := stream.lanOrigin(control.Host)
+	if err != nil {
+		return nil, err
+	}
+	local, token := stream.nativeOpen(SourceFromDramaID(input.Drama.ID), *media)
+	localURL, err := url.Parse(local)
+	if err != nil {
+		stream.nativeRelease(token)
+		return nil, err
+	}
+	if len(media.CENCKey) > 0 {
+		if err := stream.nativeDecrypt(ctx, token, *media); err != nil {
+			stream.nativeRelease(token)
+			return nil, err
+		}
+	}
+	address := origin + localURL.EscapedPath()
+	contentType := "video/mp4"
+	if strings.HasSuffix(local, ".m3u8") {
+		contentType = "application/vnd.apple.mpegurl"
+	}
+	if wasActive {
+		_, _ = castInvoke(ctx, previous, "Stop")
+		stream.nativeRelease(previousToken)
+	}
+	engine.cast.mu.Lock()
+	engine.cast.device, engine.cast.token, engine.cast.active = device, token, true
+	engine.cast.volume = -1
+	engine.cast.mu.Unlock()
+	title := strings.TrimSpace(input.Drama.Title + " 第 " + strconv.Itoa(input.Index) + " 集")
+	metadata := castMetadata(title, address, contentType, input.Drama.Cover, media.Duration)
+	if _, err := castInvoke(ctx, device, "SetAVTransportURI", "CurrentURI", address, "CurrentURIMetaData", metadata); err != nil {
+		// 设备还停在上一条媒体的异常状态时先 Stop 再重试一次。
+		_, _ = castInvoke(ctx, device, "Stop")
+		if _, err := castInvoke(ctx, device, "SetAVTransportURI", "CurrentURI", address, "CurrentURIMetaData", metadata); err != nil {
+			engine.castRelease()
+			return nil, err
+		}
+	}
+	if _, err := castInvoke(ctx, device, "Play", "Speed", "1"); err != nil {
+		select {
+		case <-ctx.Done():
+			engine.castRelease()
+			return nil, err
+		case <-time.After(600 * time.Millisecond):
+		}
+		if _, err := castInvoke(ctx, device, "Play", "Speed", "1"); err != nil {
+			engine.castRelease()
+			return nil, err
+		}
+	}
+	if input.StartMS > 0 {
+		engine.castResume(ctx, device, input.StartMS)
+	}
+	return map[string]string{"name": device.Name}, nil
+}
+
+func (engine *nativeEngine) castResume(ctx context.Context, device castDevice, startMS int64) {
+	seeks := 0
+	started := false
+	for range 30 {
+		transport, err := castInvoke(ctx, device, "GetTransportInfo")
+		if err != nil {
+			return
+		}
+		switch transport["CurrentTransportState"] {
+		case "TRANSITIONING":
+			started = true
+		case "PLAYING", "PAUSED_PLAYBACK":
+			started = true
+			// 刚起播时 Seek 常被拒（701/710），隔一轮再试，最多三次。
+			if _, err := castInvoke(ctx, device, "Seek", "Unit", "REL_TIME", "Target", castClock(startMS)); err == nil {
+				return
+			}
+			seeks++
+			if seeks >= 3 {
+				return
+			}
+		case "STOPPED", "NO_MEDIA_PRESENT":
+			// 起播前短暂 STOPPED 是正常的；已经转过 TRANSITIONING
+			// 又停下说明设备没播起来，别再空等。
+			if started {
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func (engine *nativeEngine) castRelease() {
+	engine.cast.mu.Lock()
+	token := engine.cast.token
+	engine.cast.token, engine.cast.active = "", false
+	engine.cast.mu.Unlock()
+	engine.mu.Lock()
+	stream := engine.stream
+	engine.mu.Unlock()
+	if stream != nil {
+		stream.nativeRelease(token)
+		stream.lanClose()
+	}
+}
+
+// castVolumeStep 通过 RenderingControl 增减电视音量。桥接层没有
+// 回传音量值的通道，所以只做相对增减；GetVolume 不可用时以上次
+// 成功设置的值（未知则 50）为基准。
+func (engine *nativeEngine) castVolumeStep(ctx context.Context, device castDevice, delta int) error {
+	if device.renderingControl == "" {
+		return errors.New("这台设备不支持远程调音量")
+	}
+	current := -1
+	if values, err := castInvokeService(ctx, device, device.renderingControl, device.renderingService, "GetVolume", "Channel", "Master"); err == nil {
+		current, _ = strconv.Atoi(strings.TrimSpace(values["CurrentVolume"]))
+		if values["CurrentVolume"] == "" {
+			current = -1
+		}
+	}
+	if current < 0 {
+		engine.cast.mu.Lock()
+		current = engine.cast.volume
+		engine.cast.mu.Unlock()
+	}
+	if current < 0 {
+		current = 50
+	}
+	next := min(100, max(0, current+delta))
+	if _, err := castInvokeService(ctx, device, device.renderingControl, device.renderingService, "SetVolume", "Channel", "Master", "DesiredVolume", strconv.Itoa(next)); err != nil {
+		return err
+	}
+	engine.cast.mu.Lock()
+	engine.cast.volume = next
+	engine.cast.mu.Unlock()
+	return nil
+}
+
+func (engine *nativeEngine) nativeCast(ctx context.Context, input nativeInput) (any, error) {
+	if input.Command == "discover" {
+		return map[string]any{"items": engine.castDiscover(ctx)}, nil
+	}
+	if input.Command == "play" {
+		return engine.castPlay(ctx, input)
+	}
+	engine.cast.mu.Lock()
+	device, active := engine.cast.device, engine.cast.active
+	engine.cast.mu.Unlock()
+	if !active {
+		if input.Command == "stop" {
+			return true, nil
+		}
+		return nil, errors.New("当前没有正在进行的投屏")
+	}
+	switch input.Command {
+	case "status":
+		return engine.castStatus(ctx, device)
+	case "pause":
+		_, err := castInvoke(ctx, device, "Pause")
+		if err != nil {
+			// 切换/缓冲瞬间 Pause 常被拒（701），稍等重试一次。
+			select {
+			case <-ctx.Done():
+			case <-time.After(600 * time.Millisecond):
+				_, err = castInvoke(ctx, device, "Pause")
+			}
+		}
+		return true, err
+	case "resume":
+		_, err := castInvoke(ctx, device, "Play", "Speed", "1")
+		if err != nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(600 * time.Millisecond):
+				_, err = castInvoke(ctx, device, "Play", "Speed", "1")
+			}
+		}
+		return true, err
+	case "volumeUp":
+		return true, engine.castVolumeStep(ctx, device, 5)
+	case "volumeDown":
+		return true, engine.castVolumeStep(ctx, device, -5)
+	case "seek":
+		_, err := castInvoke(ctx, device, "Seek", "Unit", "REL_TIME", "Target", castClock(input.StartMS))
+		return true, err
+	case "stop":
+		_, err := castInvoke(ctx, device, "Stop")
+		engine.castRelease()
+		return true, err
+	default:
+		return nil, errors.New("不支持的投屏操作")
+	}
+}

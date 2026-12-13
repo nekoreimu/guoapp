@@ -1,0 +1,15 @@
+name: probe2
+on:
+  workflow_dispatch:
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install pycryptodome
+      - run: |
+          python3 tools/bt_login.py > bt-login.log 2>&1 || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          cat bt-login.log >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+      - run: cat bt-login.log
