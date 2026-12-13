@@ -378,16 +378,8 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       _playWhenReady = false;
       _autoplayPending = false;
       if (_ready && _details!.allowed) {
-        // TV 没有悬浮窗层，加载中点的播放意图仍走跳页，
-        // 不能开一个看不见的悬浮会话。
-        unawaited(
-          _television
-              ? _play(_initialIndex, resume: widget.initialEpisode == null)
-              : _playFloating(
-                  _initialIndex,
-                  resume: widget.initialEpisode == null,
-                ),
-        );
+        // 所有客户端都在播放器页开始播放，避免详情页悬浮层成为默认落点。
+        unawaited(_play(_initialIndex, resume: widget.initialEpisode == null));
         return;
       }
     }
@@ -412,19 +404,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
     if (_ready && details.allowed) {
       if (_direct) await _awaitVideoSize();
       if (!mounted) return;
-      // 入口统一：历史/继续播放/首页播放键等 autoplay 入口与手动
-      // 点集数同落点——手机/宽屏进悬浮窗，TV 无悬浮层跳播放页，
-      // directPlay 按设置跳页并退出详情。此前 autoplay 一律跳页，
-      // 同一部剧从历史进和从详情点集数是两个播放面、两套返回层级。
-      if (!_direct && !_television) {
-        await _playFloating(
-          _initialIndex,
-          resume: widget.initialEpisode == null,
-        );
-        if (!mounted) return;
-        if (_curtain) setState(() => _curtain = false);
-        return;
-      }
+      // 继续播放、首页入口与手动选集统一进入播放器页，所有客户端一致。
       final watched = await _play(
         _initialIndex,
         resume: widget.initialEpisode == null,
@@ -622,93 +602,6 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       }
     }
     setState(() {});
-  }
-
-  /// 点集数弹悬浮窗播放，不跳页；窗已开时直接在窗内换集，
-  /// 点正在播的那一集只续播、不从头重播。
-  /// 这是手机/宽屏详情唯一的播放落点；全屏从窗进、返回回窗。
-  Future<void> _playFloating(int index, {bool resume = false}) async {
-    final details = _details!;
-    if (_watching || _opening || !details.allowed) return;
-    _opening = true;
-    try {
-      if (!await _confirmVip(index)) return;
-      if (!mounted ||
-          _watching ||
-          !details.allowed ||
-          index < 0 ||
-          index >= details.episodes.length) {
-        return;
-      }
-      final episode = details.episodes[index];
-      final position = _startAt(index, resume: resume);
-      var existing = _float;
-      if (existing != null &&
-          (existing.session.detail.drama.id != details.drama.id ||
-              existing.session.detail.episodes.length !=
-                  details.episodes.length ||
-              existing.session.detail.lineId != details.lineId)) {
-        // 刷新后集数/线路已变：旧会话的选集对不上新列表，
-        // start 越界会静默无-op，关掉按新列表重开。
-        _closeFloating();
-        existing = null;
-      }
-      if (existing != null) {
-        // 新播放意图优先：停靠会话与悬浮窗不能同时出声。
-        AppScope.of(context).backgroundPlayback?.stop();
-        existing.session.syncSeasons(details.seasons);
-        if (index == existing.session.index) {
-          // 报错态点当前集要能重试：paused 在报错时可能为假，
-          // 此前点了没任何反应，只能去窗内找重试钮。
-          if (existing.session.error != null) {
-            unawaited(existing.session.retry());
-          } else if (existing.session.paused) {
-            existing.session.setPlaying(true);
-          }
-        } else {
-          existing.session.start(index, position: position);
-        }
-        details.selectGroup(index ~/ episodeGroupSize);
-        return;
-      }
-      final background = AppScope.of(context).backgroundPlayback;
-      final docked = background?.takeMatching(
-        details.drama.id,
-        episodeCount: details.episodes.length,
-        index: index,
-        episodeNumber: episode.number,
-      );
-      final PlaybackHandle handle;
-      if (docked != null) {
-        _handle?.dispose();
-        _handle = null;
-        handle = docked;
-        handle.session.syncSeasons(details.seasons);
-        if (index != handle.session.index || !resume) {
-          handle.session.start(index, position: position);
-        } else if (handle.session.error != null) {
-          unawaited(handle.session.retry());
-        } else if (handle.session.paused) {
-          handle.session.setPlaying(true);
-        }
-      } else {
-        background?.stop();
-        handle = _takePreopen() ?? _open(index, position: position);
-        handle.session.syncSeasons(details.seasons);
-        handle.session.start(index, position: position);
-      }
-      handle.session.setDocked(false);
-      handle.session.setForeground(
-        playerVisible(WidgetsBinding.instance.lifecycleState),
-      );
-      setState(() {
-        _setFloat(handle);
-        _floatOffset = null;
-      });
-      details.selectGroup(index ~/ episodeGroupSize);
-    } finally {
-      _opening = false;
-    }
   }
 
   void _closeFloating() {
@@ -2504,7 +2397,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       if (_float != null) {
         unawaited(_floatToFullscreen());
       } else {
-        unawaited(_playFloating(details.resumeIndex, resume: true));
+        unawaited(_play(details.resumeIndex, resume: true));
       }
     }
 
@@ -3936,7 +3829,7 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
         current: index == current,
         watched: current != null && index < current,
         v3: _v3,
-        onPressed: () => unawaited(_playFloating(index)),
+        onPressed: () => unawaited(_play(index)),
       );
     }
 
