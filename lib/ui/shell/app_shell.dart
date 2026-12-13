@@ -844,7 +844,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
             _openSearchShortcut,
         const SingleActivator(LogicalKeyboardKey.keyF, control: true):
             _openSearchShortcut,
-        for (final (index, tab) in _tabs.indexed)
+        for (final (index, tab) in _tabs.indexed.take(4))
           SingleActivator(
             [
               LogicalKeyboardKey.digit1,
