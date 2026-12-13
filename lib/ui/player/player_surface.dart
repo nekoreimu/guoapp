@@ -51,6 +51,7 @@ class PlayerSurface extends StatefulWidget {
     this.touch = false,
     required this.fullscreen,
     required this.wide,
+    required this.showDetailsBack,
     required this.onFullscreen,
     this.onWide,
     this.onWheel,
@@ -66,6 +67,7 @@ class PlayerSurface extends StatefulWidget {
   final bool touch;
   final bool fullscreen;
   final bool wide;
+  final bool showDetailsBack;
   final VoidCallback onFullscreen;
   final VoidCallback? onWide;
   final bool Function(PointerSignalEvent)? onWheel;
@@ -155,6 +157,8 @@ class _PlayerSurfaceState extends State<PlayerSurface>
         _refresh();
       }),
     );
+    // 接手已在播放的会话时，可能收不到新的 playing 事件。
+    if (player.state.playing) _scheduleHide();
   }
 
   @override
@@ -226,6 +230,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
   }
 
   void _movePointer() {
+    if (widget.showDetailsBack) _show();
     if (!_pointer) setState(() => _pointer = true);
     _pointerTimer?.cancel();
     _pointerTimer = Timer(const Duration(seconds: 1), () {
@@ -665,8 +670,6 @@ class _PlayerSurfaceState extends State<PlayerSurface>
                 },
               ),
             ),
-            if (!locked && !_episodesOpen && (widget.fullscreen || widget.wide))
-              const Positioned(left: 12, top: 12, child: BackToDetailsButton()),
             if (_episodesOpen) ...[
               Positioned.fill(
                 child: GestureDetector(
@@ -808,6 +811,19 @@ class _PlayerSurfaceState extends State<PlayerSurface>
             ),
           ),
         ),
+        if (widget.showDetailsBack && !_episodesOpen)
+          Positioned(
+            left: 12,
+            top: 12,
+            child: MouseRegion(
+              onEnter: (_) => _overBar = true,
+              onExit: (_) {
+                _overBar = false;
+                _scheduleHide();
+              },
+              child: const BackToDetailsButton(),
+            ),
+          ),
         if (_lockable)
           Align(
             alignment: Alignment.centerLeft,
@@ -865,7 +881,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
             height: 56,
             child: Row(
               children: [
-                if (DetailPlaybackRoute.available(context))
+                if (widget.showDetailsBack)
                   const SizedBox(width: 48)
                 else
                   _icon(
@@ -1061,8 +1077,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
     );
     final speed = speedLabel(_session.speed);
     // 详情播放的顶栏箭头直接返回剧集，全屏切换留在底部。
-    final showFullscreen =
-        !widget.fullscreen || DetailPlaybackRoute.available(context);
+    final showFullscreen = !widget.fullscreen || widget.showDetailsBack;
     var room =
         width -
         _iconSlot * (showFullscreen ? 4 : 3) -

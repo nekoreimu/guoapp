@@ -385,6 +385,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
             touch: _touch,
             fullscreen: _fullscreen,
             wide: _wideEffective && !_selecting,
+            showDetailsBack:
+                !_selecting && DetailPlaybackRoute.available(context),
             onFullscreen: () => unawaited(_toggleFullscreen()),
             onWide: _wideAllowed ? _toggleWide : null,
             onWheel: (event) => _inputs.wheel(event, context),
@@ -451,11 +453,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         child: Row(
           spacing: 8,
           children: [
-            if (!_selecting &&
-                !_playback.locked &&
-                DetailPlaybackRoute.available(context))
-              const BackToDetailsButton(overlay: false)
-            else
+            if (_selecting || !DetailPlaybackRoute.available(context))
               IconButton(
                 onPressed: _back,
                 icon: const Icon(Icons.arrow_back_rounded),

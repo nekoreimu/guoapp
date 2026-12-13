@@ -5,8 +5,10 @@ import 'package:duanju_app/ui/app_scope.dart';
 import 'package:duanju_app/ui/detail/detail_page.dart';
 import 'package:duanju_app/ui/player/detail_playback_route.dart';
 import 'package:duanju_app/ui/player/playback_handle.dart';
+import 'package:duanju_app/ui/player/player_surface.dart';
 import 'package:duanju_app/ui/player/portrait_player_page.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -27,6 +29,8 @@ Future<BackgroundPlaybackController> _play(
   WidgetTester tester, {
   bool landscape = false,
   bool wide = false,
+  bool window = false,
+  bool autoHide = true,
 }) async {
   await tester.binding.setSurfaceSize(
     landscape ? const Size(960, 450) : const Size(440, 900),
@@ -38,6 +42,7 @@ Future<BackgroundPlaybackController> _play(
     await store.setPlaybackPreferences(
       store.playbackPreferences.copyWith(
         directPlay: true,
+        autoHideControls: autoHide,
         keepPlayingOnExit: true,
         portraitStyleForWide: false,
       ),
@@ -65,7 +70,7 @@ Future<BackgroundPlaybackController> _play(
   await tester.pumpWidget(
     AppScope(
       repository: repository,
-      formFactor: wide ? FormFactor.window : FormFactor.phone,
+      formFactor: window ? FormFactor.window : FormFactor.phone,
       backgroundPlayback: background,
       child: MaterialApp(
         theme: ThemeData.dark().copyWith(splashFactory: NoSplash.splashFactory),
@@ -81,6 +86,10 @@ Future<BackgroundPlaybackController> _play(
   );
   await tester.pump();
   player.resize(landscape ? 1920 : 1080, landscape ? 1080 : 1920);
+  player.progress(
+    const Duration(seconds: 1),
+    duration: const Duration(minutes: 2),
+  );
   await tester.pumpAndSettle();
   return background;
 }
@@ -90,7 +99,7 @@ void main() {
   final back = find.byTooltip('返回详情页');
 
   testWidgets(
-    'closing download selection leaves a single persistent back arrow',
+    'after download selection the arrow fades and wakes with controls',
     (tester) async {
       final background = await _play(tester);
       final session = tester
@@ -107,12 +116,17 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
+      expect(back.hitTestable(), findsOneWidget);
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
+      expect(back.hitTestable(), findsNothing);
+      await tester.tapAt(const Offset(220, 440));
+      await tester.pumpAndSettle();
+      expect(back.hitTestable(), findsOneWidget);
       expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
       session.setLocked(true);
       await tester.pump();
-      expect(back, findsNothing);
+      expect(back.hitTestable(), findsNothing);
       session.setLocked(false);
       await tester.pump();
       await tester.tap(back);
@@ -129,6 +143,13 @@ void main() {
     (tester) async {
       final background = await _play(tester, landscape: true);
       expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(back.hitTestable(), findsNothing);
+      await tester.tapAt(const Offset(480, 225));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+      expect(back.hitTestable(), findsOneWidget);
       final press = tester
           .widget<IconButton>(
             find.ancestor(of: back, matching: find.byType(IconButton)),
@@ -143,26 +164,61 @@ void main() {
     },
   );
 
-  testWidgets('Windows wide mode keeps the arrow after closing episodes', (
-    tester,
-  ) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
-    try {
-      final background = await _play(tester, landscape: true, wide: true);
-      await tester.tap(find.byIcon(Icons.grid_view_rounded));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('关闭'));
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
-      await tester.tap(back);
-      await tester.pumpAndSettle();
-      expect(find.byType(DetailPage), findsOneWidget);
-      background.stop();
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
+  testWidgets('portrait respects disabled auto-hide', (tester) async {
+    final background = await _play(tester, autoHide: false);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(back.hitTestable(), findsOneWidget);
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    background.stop();
   });
+
+  for (final wide in [false, true]) {
+    testWidgets(
+      'Windows arrow hides and wakes on mouse movement (wide: $wide)',
+      (tester) async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+        try {
+          final background = await _play(
+            tester,
+            landscape: true,
+            wide: wide,
+            window: true,
+          );
+          final mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer(location: Offset.zero);
+          addTearDown(mouse.removePointer);
+          final center = tester.getCenter(find.byType(PlayerSurface));
+          if (wide) {
+            await mouse.moveTo(center);
+            await tester.pump();
+            await tester.tap(find.byIcon(Icons.grid_view_rounded));
+            await tester.pumpAndSettle();
+            await tester.tap(find.byTooltip('关闭'));
+          }
+          await tester.pump(const Duration(seconds: 2));
+          await tester.pumpAndSettle();
+          expect(back.hitTestable(), findsNothing);
+          await mouse.moveTo(center + const Offset(10, 10));
+          await tester.pump(const Duration(milliseconds: 50));
+          expect(back.hitTestable(), findsOneWidget);
+          await mouse.moveTo(tester.getCenter(back));
+          await tester.pump(const Duration(seconds: 1));
+          expect(back.hitTestable(), findsOneWidget);
+          expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
+          await tester.tap(back);
+          await tester.pumpAndSettle();
+          expect(find.byType(DetailPage), findsOneWidget);
+          background.stop();
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      },
+    );
+  }
 
   testWidgets('system back still skips details in direct play', (tester) async {
     final background = await _play(tester);

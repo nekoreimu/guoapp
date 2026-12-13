@@ -760,12 +760,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             ],
           ),
         ),
-        if (!session.locked && _sheets == 0)
-          Positioned(
-            left: left + 4,
-            top: padding.top + 4,
-            child: const BackToDetailsButton(size: 48),
-          ),
         Center(
           child: FadePresence(
             scaleFrom: .8,
@@ -1238,7 +1232,10 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       spacing: 2,
       children: [
         if (DetailPlaybackRoute.available(context))
-          const SizedBox(width: 48)
+          SizedBox(
+            width: 48,
+            child: _sheets == 0 ? const BackToDetailsButton(size: 48) : null,
+          )
         else
           IconButton(
             onPressed: () => unawaited(Navigator.maybePop(context)),

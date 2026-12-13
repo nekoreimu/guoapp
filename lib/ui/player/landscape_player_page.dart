@@ -522,9 +522,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   Widget _videoBody(BuildContext context, bool full) {
     final session = _session;
     final locked = session.locked;
-    final padding = full
-        ? MediaQuery.viewPaddingOf(context)
-        : MediaQuery.paddingOf(context);
     final visible = !locked && (_visible || _pinned);
     final sidePanel = switch (_panel) {
       final panel? when full && _sidePanel(panel) => _panelBody(context, panel),
@@ -605,12 +602,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             ),
           ),
         ),
-        if (!locked && _panel == null && _sheets == 0)
-          Positioned(
-            left: full ? math.max(padding.left, 20.0) : padding.left + 4,
-            top: full ? math.max(padding.top, 8.0) + 4 : 4,
-            child: const BackToDetailsButton(),
-          ),
         if (full && !visible && session.store.playbackPreferences.progressLine)
           Positioned(
             left: 0,
@@ -729,6 +720,11 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   bool _sidePanel(_Panel panel) =>
       panel == _Panel.episodes || panel == _Panel.settings;
 
+  Widget _detailsBack() => SizedBox(
+    width: 48,
+    child: _panel == null && _sheets == 0 ? const BackToDetailsButton() : null,
+  );
+
   Widget _miniControls(BuildContext context, bool visible) {
     final session = _session;
     final padding = MediaQuery.paddingOf(context);
@@ -757,7 +753,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           child: Row(
             children: [
               if (DetailPlaybackRoute.available(context))
-                const SizedBox(width: 48)
+                _detailsBack()
               else
                 _icon(
                   Icons.arrow_back_rounded,
@@ -932,7 +928,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           child: Row(
             children: [
               if (DetailPlaybackRoute.available(context)) ...[
-                const SizedBox(width: 48),
+                _detailsBack(),
                 _icon(
                   Icons.fullscreen_exit_rounded,
                   tr('退出全屏'),

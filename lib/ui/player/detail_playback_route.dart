@@ -13,10 +13,9 @@ class DetailPlaybackRoute extends MaterialPageRoute<PlaybackExit> {
 }
 
 class BackToDetailsButton extends StatelessWidget {
-  const BackToDetailsButton({super.key, this.size = 44, this.overlay = true});
+  const BackToDetailsButton({super.key, this.size = 44});
 
   final double size;
-  final bool overlay;
 
   @override
   Widget build(BuildContext context) {
@@ -27,8 +26,8 @@ class BackToDetailsButton extends StatelessWidget {
       icon: const Icon(Icons.arrow_back_rounded),
       style: IconButton.styleFrom(
         fixedSize: Size.square(size),
-        backgroundColor: overlay ? Colors.black38 : null,
-        foregroundColor: overlay ? Colors.white : null,
+        backgroundColor: Colors.black38,
+        foregroundColor: Colors.white,
         shape: const CircleBorder(),
       ),
       onPressed: () {
