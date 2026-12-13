@@ -76,6 +76,7 @@ class _CommentListState extends State<CommentList> {
   final _scroll = ScrollController();
   int _generation = 0;
   String _cursor = '';
+  int _emptyPages = 0;
   int _total = 0;
   bool _busy = false;
   bool _failed = false;
@@ -98,6 +99,7 @@ class _CommentListState extends State<CommentList> {
     _items.clear();
     _seen.clear();
     _cursor = '';
+    _emptyPages = 0;
     _total = 0;
     _busy = false;
     if (_scroll.hasClients) _scroll.jumpTo(0);
@@ -115,6 +117,7 @@ class _CommentListState extends State<CommentList> {
     final generation = _generation;
     setState(() {
       _busy = true;
+      if (_failed) _emptyPages = 0;
       _failed = false;
     });
     try {
@@ -126,6 +129,7 @@ class _CommentListState extends State<CommentList> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _busy = false;
+        final before = _items.length;
         _items.addAll(
           page.items.where(
             (item) =>
@@ -136,6 +140,9 @@ class _CommentListState extends State<CommentList> {
         );
         if (page.total > 0) _total = page.total;
         _cursor = page.cursor == _cursor ? '' : page.cursor;
+        // Stop a broken feed advancing its cursor without adding any rows.
+        _emptyPages = _items.length == before ? _emptyPages + 1 : 0;
+        _failed = _cursor.isNotEmpty && _emptyPages >= 3;
       });
     } catch (_) {
       if (mounted && generation == _generation) {
@@ -228,7 +235,20 @@ class _CommentListState extends State<CommentList> {
       );
     }
     if (_cursor.isNotEmpty) {
-      return TextButton(onPressed: _load, child: Text(tr('加载更多')));
+      // ListView builds the footer just before it comes on screen. This also
+      // covers a short first page, resizing the window and remote scrolling.
+      final generation = _generation;
+      final cursor = _cursor;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            generation == _generation &&
+            cursor == _cursor &&
+            !_busy &&
+            !_failed) {
+          _load();
+        }
+      });
+      return const CircularProgressIndicator(strokeWidth: 2);
     }
     if (_items.isEmpty) {
       return Text(

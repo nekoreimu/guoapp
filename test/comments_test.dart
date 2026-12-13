@@ -44,9 +44,7 @@ void main() {
       SourceSite('hongguo', '红果', '', comments: true),
     ]),
   );
-  testWidgets('series reviews load another page and deduplicate', (
-    tester,
-  ) async {
+  testWidgets('short review pages auto-fill and deduplicate', (tester) async {
     final calls = <Map>[];
     final repo = NativeRepository(
       nativeRequest: (body) async {
@@ -59,45 +57,125 @@ void main() {
     await tester.pumpWidget(sheet(repo));
     await tester.pumpAndSettle();
     expect(find.text('剧评'), findsOneWidget);
-    expect(find.text('9.5'), findsOneWidget);
-    expect(calls.single['command'], 'series');
-    expect(calls.single.containsKey('chapter'), isFalse);
-    await tester.tap(find.text('加载更多'));
-    await tester.pumpAndSettle();
+    expect(find.text('9.5'), findsNWidgets(2));
+    expect(find.text('加载更多'), findsNothing);
+    expect(calls, hasLength(2));
+    expect(calls.first['command'], 'series');
+    expect(calls.first.containsKey('chapter'), isFalse);
     expect(calls.last['cursor'], 'page2');
     expect(find.text('first'), findsOneWidget);
     expect(find.text('second'), findsOneWidget);
   });
+  testWidgets('scrolling near the end fetches one episode page at a time', (
+    tester,
+  ) async {
+    final next = Completer<Map<String, dynamic>>();
+    final calls = <Map>[];
+    final repo = NativeRepository(
+      nativeRequest: (body) async {
+        calls.add(jsonDecode(body) as Map);
+        if (calls.length == 1) {
+          return response(List.generate(20, (i) => 'row-$i'), cursor: 'next');
+        }
+        return next.future;
+      },
+    );
+    await tester.pumpWidget(sheet(repo, episode(7)));
+    await tester.pumpAndSettle();
+    expect(calls, hasLength(1));
+    final list = find.byType(ListView);
+    await tester.drag(list, const Offset(0, -200));
+    await tester.pumpAndSettle();
+    expect(calls, hasLength(1));
+    await tester.drag(list, const Offset(0, -2000));
+    await tester.pump();
+    await tester.drag(list, const Offset(0, -150));
+    await tester.pump();
+    expect(calls, hasLength(2));
+    expect(calls.last['command'], 'episode');
+    expect(calls.last['chapter']['id'], 'hongguo:11:7');
+    expect(calls.last['cursor'], 'next');
+    next.complete(response(['row-19', 'last']));
+    await tester.pumpAndSettle();
+    await tester.drag(list, const Offset(0, -200));
+    await tester.pumpAndSettle();
+    expect(find.text('row-19'), findsOneWidget);
+    expect(find.text('last'), findsOneWidget);
+    expect(calls, hasLength(2));
+  });
+  testWidgets('failed page waits for retry and keeps the same cursor', (
+    tester,
+  ) async {
+    final cursors = <String>[];
+    final repo = NativeRepository(
+      nativeRequest: (body) async {
+        cursors.add(jsonDecode(body)['cursor'] as String);
+        return switch (cursors.length) {
+          1 => response(['first'], cursor: 'next'),
+          2 => {'ok': false, 'error': 'offline'},
+          _ => response(['second']),
+        };
+      },
+    );
+    await tester.pumpWidget(sheet(repo));
+    await tester.pumpAndSettle();
+    expect(cursors, ['', 'next']);
+    expect(find.text('first'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.refresh));
+    await tester.pumpAndSettle();
+    expect(cursors, ['', 'next', 'next']);
+    expect(find.text('second'), findsOneWidget);
+  });
+  testWidgets('empty pages with advancing cursors cannot loop forever', (
+    tester,
+  ) async {
+    var calls = 0;
+    final repo = NativeRepository(
+      nativeRequest: (_) async => response([], cursor: 'page-${++calls}'),
+    );
+    await tester.pumpWidget(sheet(repo));
+    await tester.pumpAndSettle();
+    expect(calls, 3);
+    expect(find.byIcon(Icons.refresh), findsOneWidget);
+  });
   testWidgets(
-    'episode change ignores late results and never shows review scores',
+    'episode change ignores a pending auto-load and resets the cursor',
     (tester) async {
-      final first = Completer<Map<String, dynamic>>();
+      final pendingPage = Completer<Map<String, dynamic>>();
       final calls = <Map>[];
       final repo = NativeRepository(
         nativeRequest: (body) async {
           calls.add(jsonDecode(body) as Map);
-          if (calls.length == 1) return first.future;
+          if (calls.length == 1) return response(['first'], cursor: 'next');
+          if (calls.length == 2) return pendingPage.future;
           return response(['current']);
         },
       );
       await tester.pumpWidget(sheet(repo, episode(1)));
+      await tester.pump();
+      await tester.pump();
+      expect(calls.last['cursor'], 'next');
       await tester.pumpWidget(sheet(repo, episode(2)));
       await tester.pumpAndSettle();
-      first.complete(response(['old']));
+      pendingPage.complete(response(['old'], cursor: 'stale'));
       await tester.pumpAndSettle();
+      expect(find.text('first'), findsNothing);
       expect(find.text('old'), findsNothing);
       expect(find.text('current'), findsOneWidget);
       expect(find.text('9.5'), findsNothing);
       expect(calls.last['command'], 'episode');
       expect(calls.last['chapter']['id'], 'hongguo:11:2');
+      expect(calls.last['cursor'], isEmpty);
       await tester.pumpWidget(sheet(repo, episode(2)));
-      expect(calls.length, 2);
+      expect(calls.length, 3);
     },
   );
-  testWidgets('remote can scroll a long review list', (tester) async {
+  testWidgets('remote scrolling auto-loads more reviews', (tester) async {
+    var calls = 0;
     final repo = NativeRepository(
-      nativeRequest: (_) async =>
-          response(List.generate(20, (i) => 'review-$i')),
+      nativeRequest: (_) async => ++calls == 1
+          ? response(List.generate(12, (i) => 'review-$i'), cursor: 'next')
+          : response(['last']),
     );
     await tester.pumpWidget(sheet(repo));
     await tester.pumpAndSettle();
@@ -109,6 +187,17 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
     await tester.pumpAndSettle();
     expect(list.controller!.offset, 0);
+    expect(calls, 1);
+    for (
+      var i = 0;
+      i < 10 && find.text('last').hitTestable().evaluate().isEmpty;
+      i++
+    ) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+    }
+    expect(calls, 2);
+    expect(find.text('last').hitTestable(), findsOneWidget);
   });
   testWidgets('failed request can retry and show an empty episode', (
     tester,
