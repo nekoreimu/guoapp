@@ -83,7 +83,17 @@ jobs:
           fi
           sha=$(git rev-parse HEAD)
           short_sha=$(git rev-parse --short=7 HEAD)
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PLATFORMS" = "windows" ]; then
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && {
+            [ "$INPUT_PLATFORMS" = "windows" ] ||
+            [ "$GITHUB_REF" != "refs/heads/main" ];
+          }; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ] &&
+              [ "$INPUT_PLATFORMS" != "windows" ] &&
+              [ "$INPUT_PLATFORMS" != "all" ]; then
+              echo "功能分支仅支持 Windows 构建；请将构建平台设为 windows（当前：$INPUT_PLATFORMS）。" >&2
+              exit 1
+            fi
+            # GitHub 表单默认值为 all；功能分支只允许 Windows，因此将默认值收敛为 Windows CI。
             build_date=$(TZ=Asia/Shanghai date +%Y%m%d)
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             echo "release_type=pre-release" >> "$GITHUB_OUTPUT"
