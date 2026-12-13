@@ -13,6 +13,7 @@ import '../../download_overview.dart';
 import '../../follow_notifications.dart';
 import '../../follow_updater.dart';
 import '../../local_store.dart';
+import '../../webdav_backup.dart';
 import '../../models.dart';
 import '../app_scope.dart';
 import '../detail/detail_page.dart';
@@ -159,6 +160,9 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Timer? _exitWindow;
   Timer? _startupTimer;
   Timer? _moduleUpdateTimer;
+  Timer? _davTimer;
+  Timer? _davResume;
+  bool _davWarned = false;
   DownloadOverview? _downloads;
   DownloadConverter? _converter;
   MergeQueue? _merges;
@@ -179,6 +183,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     FocusManager.instance.addListener(_followFocus);
+    _scheduleDav();
+    _davTimer = Timer.periodic(const Duration(minutes: 2), (_) => _syncDav());
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       try {
@@ -196,6 +202,48 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         unawaited(ModuleAutoUpdate.start(context, widget.store));
       });
     });
+  }
+
+  void _scheduleDav() {
+    _davResume?.cancel();
+    if (DavVault.enabled(widget.store.preferences)) {
+      _davResume = Timer(const Duration(seconds: 4), _syncDav);
+    }
+  }
+
+  Future<void> _syncDav() async {
+    if (!mounted || !DavVault.enabled(widget.store.preferences)) return;
+    final store = widget.store;
+    final repository = AppScope.of(context).repository;
+    bool idle() =>
+        mounted &&
+        store.canSyncBackup &&
+        DavVault.enabled(store.preferences) &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+        ModalRoute.isCurrentOf(context) == true &&
+        !canPopCurrentTab &&
+        AppScope.of(context).backgroundPlayback?.active != true;
+    if (!idle() || DavSync.busy(store)) return;
+    try {
+      final config = await DavVault.load(store.preferences);
+      if (config == null || !config.automatic || !idle()) return;
+      await DavSync.run(
+        store,
+        config,
+        stillActive: idle,
+        modules: () async => [
+          for (final module in await repository.modules()) module.id,
+        ],
+      );
+      _davWarned = false;
+    } catch (_) {
+      if (mounted && idle() && !_davWarned) {
+        _davWarned = true;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text(tr('WebDAV 自动同步未完成，请在备份设置中手动同步'))),
+        );
+      }
+    }
   }
 
   @override
@@ -228,6 +276,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     switch (state) {
       case AppLifecycleState.resumed:
+        _scheduleDav();
         _downloads?.setForeground(true);
         _followUpdater?.trigger(delay: const Duration(seconds: 3));
         unawaited(_openPendingFollow());
@@ -256,6 +305,8 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
     _exitWindow?.cancel();
     _startupTimer?.cancel();
     _moduleUpdateTimer?.cancel();
+    _davResume?.cancel();
+    _davTimer?.cancel();
     _converter?.dispose();
     _merges?.dispose();
     _downloads?.dispose();

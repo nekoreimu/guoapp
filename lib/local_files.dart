@@ -18,6 +18,13 @@ class LocalFiles {
   File _file(Directory directory, String name) =>
       File(path.join(directory.path, name));
 
+  Future<int> modifiedMillis(String name) async {
+    final stat = await _file(root, name).stat();
+    return stat.type == FileSystemEntityType.file
+        ? stat.modified.millisecondsSinceEpoch
+        : 0;
+  }
+
   Future<bool> _complete(Directory directory) async {
     final primary = _file(directory, marker);
     if (await primary.exists()) return true;

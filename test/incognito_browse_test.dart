@@ -4,6 +4,7 @@ import 'package:duanju_app/diary_service.dart';
 import 'package:duanju_app/follow_updater.dart';
 import 'package:duanju_app/models.dart';
 import 'package:duanju_app/playback_session.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/fake_player.dart';
@@ -45,7 +46,9 @@ class _TrackingRepository extends FakeRepository {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
     SourceSite.install(const [
       SourceSite('hongguo', '红果', '', seasons: true),
       SourceSite('normal2', '普通二', ''),

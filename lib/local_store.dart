@@ -162,6 +162,10 @@ class LocalStore extends ChangeNotifier {
   Map<String, Object?> _settings = {};
   Map<String, Object?> _userSettings = {};
   Future<void> _writes = Future<void>.value();
+  int _backupRevision = 0;
+  int _backupTime = 0;
+  int get backupRevision => _backupRevision;
+  bool get canSyncBackup => !_disposed && !_erased && !locked && profile.admin;
   List<LocalProfile> _profiles = [];
   String _current = 'default';
   bool? _forceLogin;
@@ -596,6 +600,10 @@ class LocalStore extends ChangeNotifier {
       await (flush
           ? files.write(name, value)
           : files.writeUnflushed(name, value));
+      if (!name.endsWith('/followChecks.json')) {
+        _backupRevision++;
+        _backupTime = 0;
+      }
     } catch (error) {
       // 落盘失败必须留日志（含文件名与原始错误），否则记录
       // 静默丢失无从排查；对用户仍只报可行动的提示。
@@ -1012,6 +1020,7 @@ class LocalStore extends ChangeNotifier {
       ].take(_maxRecentSearches).toList();
       final settings = {..._userSettings, 'recentSearches': entries};
       await _write(_userFile(_current, 'settings'), settings);
+      _userSettings = settings;
       _notify();
     });
   }
@@ -1022,6 +1031,7 @@ class LocalStore extends ChangeNotifier {
       if (locked || epoch != _epoch) throw StateError(tr('当前用户已变更，请重试'));
       final settings = {..._userSettings, 'recentSearches': const <String>[]};
       await _write(_userFile(_current, 'settings'), settings);
+      _userSettings = settings;
       _notify();
     });
   }
@@ -1038,6 +1048,7 @@ class LocalStore extends ChangeNotifier {
       if (entries.length == current.length) return;
       final settings = {..._userSettings, 'recentSearches': entries};
       await _write(_userFile(_current, 'settings'), settings);
+      _userSettings = settings;
       _notify();
     });
   }
@@ -1772,8 +1783,29 @@ class LocalStore extends ChangeNotifier {
   });
 
   Future<String> exportBackup({Iterable<String> modules = const []}) async {
-    await _writes.catchError((Object _) {});
-    _requireAdmin();
+    // Serialize the snapshot with profile/history writes, including quiet saves.
+    String? result;
+    await _queue(() async {
+      _requireAdmin();
+      result = await _exportBackup(modules);
+    });
+    if (result == null) throw StateError(tr('当前用户已变更，请重试'));
+    return result!;
+  }
+
+  Future<String> _exportBackup(Iterable<String> modules) async {
+    // Reopening the app or exporting a file must not make stale data newer.
+    if (_backupTime == 0) {
+      final times = await Future.wait([
+        files.modifiedMillis(_usersFile),
+        files.modifiedMillis(_settingsFile),
+        for (final profile in _profiles)
+          for (final name in ['settings', 'history', 'favorites'])
+            files.modifiedMillis(_userFile(profile.id, name)),
+      ]);
+      _backupTime = times.reduce((a, b) => a > b ? a : b);
+      if (_backupTime == 0) _backupTime = DateTime.now().millisecondsSinceEpoch;
+    }
     final libraries = <String, Object?>{};
     for (final profile in _profiles) {
       Future<Object?> read(String name) =>
@@ -1802,6 +1834,7 @@ class LocalStore extends ChangeNotifier {
     final content = jsonEncode({
       'schema': 1,
       'app': 'zhenguojian',
+      'updatedAt': _backupTime,
       'profiles': _profiles.map((profile) => profile.toJson()).toList(),
       for (final key in _backupFlagDefaults.keys) key: _backupFlag(key),
       'displayMode': displayMode,
@@ -1934,13 +1967,18 @@ class LocalStore extends ChangeNotifier {
     return data;
   }
 
-  Future<void> _installBackup(Map<String, dynamic> data) async {
+  Future<void> _installBackup(
+    Map<String, dynamic> data, {
+    bool sync = false,
+  }) async {
     final profiles = _readProfiles(data['profiles']);
     final libraries = data['libraries'] as Map;
     final contents = <String, Object?>{
       _settingsFile: {
         ..._settings,
-        'displayMode': _displayModes.contains(data['displayMode'])
+        'displayMode': sync
+            ? displayMode
+            : _displayModes.contains(data['displayMode'])
             ? data['displayMode']
             : 'auto',
         if (data['themeMode'] case final String mode) 'themeMode': mode,
@@ -1948,7 +1986,8 @@ class LocalStore extends ChangeNotifier {
         if (ThemeColor.byName(data['themeColor']) case final color?)
           'themeColor': color.name,
         for (final key in _backupFlagDefaults.keys)
-          if (data[key] case final bool value) key: value,
+          if (!sync || key != 'televisionKeyboard')
+            if (data[key] case final bool value) key: value,
         if (data['sourceSwitches'] case final Map switches)
           'sourceSwitches': switches,
         if (data['sourceOrder'] case final List order) 'sourceOrder': order,
@@ -1965,6 +2004,11 @@ class LocalStore extends ChangeNotifier {
     };
     for (final profile in profiles) {
       final library = libraries[profile.id] as Map;
+      // A recurring restore must keep device-only settings (e.g. TMDB key).
+      final local = sync && _profiles.any((p) => p.id == profile.id)
+          ? await _readMap(_userFile(profile.id, 'settings'))
+          : <String, Object?>{};
+      local.remove('incognitoBrowse');
       contents.addAll({
         _userFile(profile.id, 'history'): library['history'],
         _userFile(profile.id, 'favorites'): {
@@ -1973,6 +2017,7 @@ class LocalStore extends ChangeNotifier {
         },
         _userFile(profile.id, 'followChecks'): const {},
         _userFile(profile.id, 'settings'): {
+          ...local,
           'source': library['source'],
           if (library['incognitoBrowse'] case final String mode
               when incognitoBrowseModes.containsKey(mode))
@@ -1989,6 +2034,8 @@ class LocalStore extends ChangeNotifier {
       DiaryService.add('[存储] 恢复备份落盘失败：$error');
       throw StateError(tr('未能保存，原有记录已保留；请检查存储空间和权限后重试'));
     }
+    _backupRevision++;
+    _backupTime = sync ? data['updatedAt'] as int : 0;
     await _removeLegacy();
     await _initialize();
     _restoredModules = [
@@ -2002,6 +2049,29 @@ class LocalStore extends ChangeNotifier {
     _requireAdmin();
     await _installBackup(validateBackup(content));
   });
+
+  Future<String> importSyncedBackup(
+    String content,
+    int revision,
+    int epoch,
+    List<String> installed,
+  ) async {
+    String? restored;
+    await _queue(() async {
+      _requireAdmin();
+      if (!canSyncBackup || revision != _backupRevision || epoch != _epoch) {
+        throw StateError(tr('同步期间本机数据已变化，请重试'));
+      }
+      final data = validateBackup(content);
+      if (data['updatedAt'] is! int) throw FormatException(tr('不支持的备份格式'));
+      await _installBackup(data, sync: true);
+      // Fingerprint the normalized local copy before another write can run.
+      // Older files may omit settings that now have defaults.
+      restored = await _exportBackup(installed);
+    });
+    if (restored == null) throw StateError(tr('当前用户已变更，请重试'));
+    return restored!;
+  }
 
   Future<LocalProfile?> _originalAdmin() async {
     Object? records;

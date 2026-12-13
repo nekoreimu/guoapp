@@ -36,6 +36,7 @@ import 'backup_actions.dart';
 import 'diagnostics_view.dart';
 import 'mihomo_settings.dart';
 import 'settings_rows.dart';
+import 'webdav_dialog.dart';
 import 'player_bindings_settings.dart';
 import 'storage_view.dart';
 
@@ -157,7 +158,7 @@ List<SettingsSearchEntry> get settingsSearchIndex => [
   ),
   (
     title: tr('导出与恢复备份'),
-    keywords: '备份 导出 恢复 导入 还原',
+    keywords: '备份 导出 恢复 导入 还原 WebDAV webdav 云端 同步',
     group: SettingsGroup.backup,
   ),
   (
@@ -1509,6 +1510,12 @@ class _BackupCardState extends State<_BackupCard> {
     final admin = widget.store.profile.admin;
     return SettingsCard(
       children: [
+        SettingsTile(
+          title: tr('WebDAV 同步'),
+          subtitle: admin ? davSubtitle(widget.store) : adminOnly,
+          enabled: admin && !_busy,
+          onTap: () => _run(() => showDavDialog(context, widget.store)),
+        ),
         SettingsTile(
           title: tr('导出备份'),
           subtitle: admin

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_language.dart';
 import '../../local_store.dart';
+import '../../webdav_backup.dart';
 import '../app_scope.dart';
 import '../users/password_dialog.dart';
 import '../widgets/focus_ring.dart';
@@ -115,7 +116,10 @@ class _DataCardState extends State<DataCard> {
     );
     List<String> leftover;
     try {
-      leftover = await store.eraseAll(repository.deleteAllData);
+      leftover = await store.eraseAll(() async {
+        await DavVault.clear(store.preferences);
+        return repository.deleteAllData();
+      });
     } catch (failure) {
       navigator.pop();
       if (mounted) {
