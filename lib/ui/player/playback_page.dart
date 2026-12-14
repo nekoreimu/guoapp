@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -54,10 +55,10 @@ class PlaybackPage extends StatefulWidget {
 }
 
 class _PlaybackPageState extends State<PlaybackPage> {
-  // 从悬浮窗进全屏时入页即全屏（Pad/桌面/窗口形态同样生效，
-  // 此前 startFullscreen 只被手机宽视频分支消费，其余落中间页
-  // 还要再点一次全屏）。
-  late final _padFullscreen = ValueNotifier(widget.startFullscreen);
+  // iPhone、iPad 的全屏方向由手机播放页管理。
+  late final _padFullscreen = ValueNotifier(
+    widget.startFullscreen && defaultTargetPlatform != TargetPlatform.iOS,
+  );
 
   /// 宽高比未测出时的等待上限：超时落竖屏页，避免无尺寸流卡死。
   bool _aspectWaitExpired = false;
@@ -108,6 +109,16 @@ class _PlaybackPageState extends State<PlaybackPage> {
   bool _measure() =>
       _session.aspectKnown && _session.aspectRatio >= 1 && !_session.audio;
 
+  // iPad 横屏、分屏和全屏都沿用手机的触控播放器，仅在播放页调整分流。
+  FormFactor get _playerForm {
+    final form = AppScope.formFactorOf(context);
+    if (defaultTargetPlatform == TargetPlatform.iOS &&
+        (form == FormFactor.pad || form == FormFactor.window)) {
+      return FormFactor.phone;
+    }
+    return form;
+  }
+
   bool get _television =>
       AppScope.formFactorOf(context) == FormFactor.television;
 
@@ -144,8 +155,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
     _televisionCached = _television;
     if (widget.startFullscreen &&
         !_fullscreenApplied &&
-        (desktopPlatform ||
-            AppScope.formFactorOf(context) != FormFactor.phone)) {
+        (desktopPlatform || _playerForm != FormFactor.phone)) {
       _fullscreenApplied = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _padFullscreen.value) _applyPadFullscreen(true);
@@ -982,7 +992,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   Widget _page(BuildContext context, {required bool videoVisible}) {
-    final form = AppScope.formFactorOf(context);
+    final form = _playerForm;
     // 宽高比未明不先落竖屏页再跳横屏页（入页闪中间画面）：
     // 手机形态先黑屏加载，测出尺寸一次落对页；报错/音频/超时放行。
     if (form == FormFactor.phone &&

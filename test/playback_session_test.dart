@@ -555,24 +555,26 @@ void main() {
     expect(repository.resolved.last.episode, 3);
   });
 
-  test('a locked boost survives pausing and switching episodes', () async {
+  test('temporary boost stops on pause and episode change', () async {
     final repository = _PlaybackRepository();
     final store = await openStore();
     final (session, player) = await _open(repository, store);
 
-    session.setBoostLocked(true);
+    session.holdBoost();
     await pumpEventQueue();
     expect(player.rates.last, 2);
 
     session.togglePlayback();
     await pumpEventQueue();
-    expect(session.boosting, isTrue);
+    expect(session.boosting, isFalse);
+    expect(player.rates.last, 1);
 
-    await session.play(1);
+    session.togglePlayback();
+    await pumpEventQueue();
+    session.holdBoost();
+    await pumpEventQueue();
     expect(player.rates.last, 2);
-    expect(session.boostLocked, isTrue);
-
-    session.setBoostLocked(false);
+    await session.play(1);
     await pumpEventQueue();
     expect(player.rates.last, 1);
     expect(session.boosting, isFalse);

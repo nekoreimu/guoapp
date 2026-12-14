@@ -5,7 +5,9 @@ import 'package:duanju_app/ui/app_scope.dart';
 import 'package:duanju_app/ui/detail/detail_page.dart';
 import 'package:duanju_app/ui/player/detail_playback_route.dart';
 import 'package:duanju_app/ui/player/episode_grid.dart';
+import 'package:duanju_app/ui/player/landscape_player_page.dart';
 import 'package:duanju_app/ui/player/playback_handle.dart';
+import 'package:duanju_app/ui/player/player_controls.dart';
 import 'package:duanju_app/ui/player/player_surface.dart';
 import 'package:duanju_app/ui/player/portrait_player_page.dart';
 import 'package:duanju_app/ui/widgets/follow_button.dart';
@@ -30,14 +32,14 @@ class _Repository extends FakeRepository {
 Future<BackgroundPlaybackController> _play(
   WidgetTester tester, {
   bool landscape = false,
+  Size? viewport,
   bool wide = false,
   FormFactor form = FormFactor.phone,
   bool autoHide = true,
 }) async {
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = landscape
-      ? const Size(960, 450)
-      : const Size(440, 900);
+  tester.view.physicalSize =
+      viewport ?? (landscape ? const Size(960, 450) : const Size(440, 900));
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
   final store = (await tester.runAsync(() async {
@@ -211,6 +213,116 @@ void main() {
       background.stop();
     },
   );
+
+  for (final wideVideo in [false, true]) {
+    testWidgets('iPad uses mobile controls on rotation (wide: $wideVideo)', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        final background = await _play(
+          tester,
+          form: FormFactor.pad,
+          landscape: wideVideo,
+          viewport: const Size(1194, 834),
+        );
+        for (final size in [const Size(1194, 834), const Size(834, 1194)]) {
+          tester.view.physicalSize = size;
+          await tester.pumpAndSettle();
+          expect(find.byType(PlayerSurface), findsNothing);
+          expect(
+            wideVideo
+                ? find.byType(LandscapePlayerPage)
+                : find.byType(PortraitPlayerPage),
+            findsOneWidget,
+          );
+          if (!wideVideo) {
+            expect(find.byType(PlayerGlassCapsule), findsNWidgets(2));
+            expect(
+              tester.getSize(find.byKey(const ValueKey('bottom-card'))).height,
+              lessThan(100),
+            );
+          }
+        }
+        await tester.tap(back);
+        await tester.pumpAndSettle();
+        background.stop();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
+
+  testWidgets(
+    'portrait tap toggles all controls and double tap toggles playback',
+    (tester) async {
+      final background = await _play(tester, viewport: const Size(320, 640));
+      final session = tester
+          .widget<PortraitPlayerPage>(find.byType(PortraitPlayerPage))
+          .handle
+          .session;
+      final slider = find.byType(Slider).hitTestable();
+      const center = Offset(160, 320);
+      expect(slider, findsOneWidget);
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(slider, findsNothing);
+      expect(back.hitTestable(), findsNothing);
+      expect(session.paused, isFalse);
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+      expect(slider, findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(slider, findsNothing);
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+      expect(session.paused, isTrue);
+      expect(slider, findsOneWidget);
+      await tester.tapAt(center);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(center);
+      await tester.pumpAndSettle();
+      expect(session.paused, isFalse);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      background.stop();
+    },
+  );
+
+  testWidgets('drag down during a long press never locks playback speed', (
+    tester,
+  ) async {
+    final background = await _play(tester);
+    final session = tester
+        .widget<PortraitPlayerPage>(find.byType(PortraitPlayerPage))
+        .handle
+        .session;
+    final gesture = await tester.startGesture(const Offset(40, 280));
+    await tester.pump(const Duration(milliseconds: 650));
+    await gesture.moveTo(const Offset(40, 840));
+    await tester.pump();
+    expect(session.boosting, isTrue);
+    expect(find.textContaining('松手锁定'), findsNothing);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(session.boosting, isFalse);
+    expect(session.player.state.rate, session.speed);
+    expect(session.index, 0);
+    final interrupted = await tester.startGesture(const Offset(400, 280));
+    await tester.pump(const Duration(milliseconds: 650));
+    expect(session.boosting, isTrue);
+    await interrupted.cancel();
+    await tester.pumpAndSettle();
+    expect(session.boosting, isFalse);
+    expect(session.player.state.rate, session.speed);
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    background.stop();
+  });
 
   testWidgets('portrait respects disabled auto-hide', (tester) async {
     final background = await _play(tester, autoHide: false);

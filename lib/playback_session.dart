@@ -465,7 +465,6 @@ class PlaybackSession extends ChangeNotifier {
   bool _playIntent = true;
   bool _pendingError = false;
   bool _boosting = false;
-  bool _boostLocked = false;
   bool _locked = false;
   bool _engaged;
   bool _staleAudio = false;
@@ -562,7 +561,6 @@ class PlaybackSession extends ChangeNotifier {
 
   bool get paused => !_playIntent;
   bool get boosting => _boosting;
-  bool get boostLocked => _boostLocked;
   bool get locked => _locked;
   Size? get videoSize => _videoSize;
   double get aspectRatio => switch (_videoSize) {
@@ -2962,19 +2960,6 @@ class PlaybackSession extends ChangeNotifier {
     _notify();
   }
 
-  void setBoostLocked(bool locked) {
-    if (_boostLocked == locked) return;
-    if (locked) {
-      holdBoost();
-      _boostLocked = true;
-      _notify();
-    } else {
-      _boostLocked = false;
-      endBoost();
-      _notify();
-    }
-  }
-
   void setLocked(bool locked) {
     if (_locked == locked) return;
     _locked = locked;
@@ -2982,7 +2967,6 @@ class PlaybackSession extends ChangeNotifier {
   }
 
   bool endBoost() {
-    if (_boostLocked) return false;
     final boosted = _boosting;
     _boostTimer?.cancel();
     _boostTimer = null;

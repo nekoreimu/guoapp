@@ -691,7 +691,7 @@ class SettingsSection extends StatelessWidget {
             ),
             SwitchTile(
               title: tr('竖屏自动隐藏播控'),
-              subtitle: tr('竖屏播放几秒后隐藏标题、进度条和选集，单击暂停时重新显示'),
+              subtitle: tr('播放 3 秒后隐藏播控，单击显示或隐藏，双击暂停或继续'),
               value: preferences.autoHideControls,
               onChanged: (value) => savePreferences(
                 preferences.copyWith(autoHideControls: value),

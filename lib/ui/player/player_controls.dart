@@ -8,8 +8,7 @@ import '../widgets/motion/motion_widgets.dart';
 /// 顶栏 返回·主页·剧名/集号·评论·小窗·锁定；
 /// 底栏左胶囊 播放·上一集·下一集，右胶囊 倍速·清晰度（宽度够时）·
 /// 弹幕·设置·选集·投屏·比例（宽度够时）·全屏（非全屏时）。
-/// 竖屏空间大，倍速/清晰度/弹幕/设置以带字方卡呈现、投屏为胶囊，
-/// 顺序与图标和胶囊一致；其余控件三处完全相同，不再各写一份。
+/// 竖屏根据可用宽度显示快捷操作，其余功能保留在播放设置里。
 class PlayerGlassCapsule extends StatelessWidget {
   const PlayerGlassCapsule({super.key, required this.children});
 

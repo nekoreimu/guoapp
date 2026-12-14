@@ -1080,10 +1080,6 @@ const englishTexts = <String, String>{
   '改为在线播放': 'Play online instead',
   '画面比例：裁切，双指捏合恢复': 'Aspect ratio: crop. Pinch to restore',
   '画面比例：自动': 'Aspect ratio: auto',
-  '松手取消 {0}': 'Release to cancel {0}',
-  '松手锁定 {0}': 'Release to lock {0}',
-  '下滑松手取消 {0}': 'Slide down and release to cancel {0}',
-  '下滑松手锁定 {0}': 'Slide down and release to lock {0}',
   '· {0}共 {1} 集': '· {0}{1} episodes',
   '选择季': 'Choose season',
   '松手播放下一集': 'Release to play the next episode',
@@ -1303,8 +1299,8 @@ const englishTexts = <String, String>{
   '继续上滑播放下一集': 'Keep swiping up for the next episode',
   '继续下滑播放上一集': 'Keep swiping down for the previous episode',
   '竖屏自动隐藏播控': 'Auto-hide controls in portrait',
-  '竖屏播放几秒后隐藏标题、进度条和选集，单击暂停时重新显示':
-      'Hides the title, progress bar and episodes a few seconds into portrait playback; they reappear when you tap to pause',
+  '播放 3 秒后隐藏播控，单击显示或隐藏，双击暂停或继续':
+      'Hide controls after 3 seconds. Tap to show or hide them. Double-tap to pause or resume.',
   '状态栏跟随播控隐藏': 'Hide status bar with controls',
   '播控隐藏时一起收起系统状态栏和导航栏':
       'Hides the system status and navigation bars along with the controls',

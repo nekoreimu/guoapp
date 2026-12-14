@@ -34,8 +34,6 @@ import 'player_video.dart';
 import '../v3/v3_tokens.dart';
 import 'swipe_controls.dart';
 
-const _maskHeight = 68.0;
-
 String _status(Drama drama) =>
     drama.releaseLabel == tr('状态未知') ? '' : '${drama.releaseLabel} · ';
 
@@ -78,7 +76,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   bool _edgeHinted = false;
   bool _holding = false;
   int _sheets = 0;
-  bool _lockArmed = false;
   int _heldIndex = -1;
   bool _dragging = false;
   double? _seekValue;
@@ -112,6 +109,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
+    if (_holding) _session.endBoost();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -171,6 +169,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _idleTimer?.cancel();
     _idle = false;
     _quietSwitch = false;
+    if (!_session.store.playbackPreferences.autoHideControls) return;
     _idleTimer = Timer(const Duration(seconds: 3), () {
       if (mounted) setState(() => _idle = true);
     });
@@ -178,8 +177,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
 
   bool get _chromeShown =>
       !_session.locked &&
-      (!_session.store.playbackPreferences.autoHideControls ||
-          !_idle ||
+      (!_idle ||
           _dragging ||
           _session.paused ||
           _session.error != null ||
@@ -201,8 +199,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _say(tr('已解锁'));
   }
 
-  /// 连点两下才暂停/播放；单点只唤出控件，不做播放状态切换。
-  /// （此前单点即暂停，误触很烦；双击改判为暂停，全屏走按钮。）
+  // 单击立即切换播控，双击仍暂停/继续；关闭自动隐藏后仍可手动收起。
   void _tap() {
     if (_tapTimer?.isActive ?? false) {
       _tapTimer!.cancel();
@@ -211,8 +208,13 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       _session.togglePlayback();
       return;
     }
-    setState(_wake);
-    _tapTimer = Timer(const Duration(milliseconds: 400), () {
+    if (_chromeShown && !_session.paused && _session.ready && !_dragging) {
+      _idleTimer?.cancel();
+      setState(() => _idle = true);
+    } else {
+      setState(_wake);
+    }
+    _tapTimer = Timer(const Duration(milliseconds: 300), () {
       _tapTimer = null;
     });
   }
@@ -220,6 +222,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   void _syncSystemBars() {
     final immersive =
         !desktopPlatform &&
+        _session.store.playbackPreferences.autoHideControls &&
         _session.store.playbackPreferences.hideSystemBars &&
         !_chromeShown;
     if (immersive == _immersive) return;
@@ -351,6 +354,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   }
 
   void _pointerUp(PointerEvent event) {
+    if (event is PointerCancelEvent && _holding) _pressEnd();
     final from = _pinchFrom;
     if (from != null && _pointers.length == 2) _settleZoom();
     _pointers.remove(event.pointer);
@@ -392,12 +396,12 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   void _pressStart(LongPressStartDetails details, double width) {
     final x = details.localPosition.dx;
     if (x < width / 5 || x > width * 4 / 5) {
-      if (!_session.boostLocked) _session.holdBoost();
+      if (!_session.ready) return;
+      _session.holdBoost();
       unawaited(HapticFeedback.selectionClick());
       setState(() {
         _holding = true;
         _heldIndex = _session.index;
-        _lockArmed = false;
       });
     } else {
       unawaited(HapticFeedback.selectionClick());
@@ -405,29 +409,10 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     }
   }
 
-  void _pressMove(LongPressMoveUpdateDetails details) {
-    if (!_holding) return;
-    final height = MediaQuery.sizeOf(context).height;
-    final armed =
-        details.localOffsetFromOrigin.dy >= height / 3 ||
-        details.globalPosition.dy >= height - _bars.bottom - _maskHeight;
-    if (armed != _lockArmed) {
-      unawaited(HapticFeedback.selectionClick());
-      setState(() => _lockArmed = armed);
-    }
-  }
-
   void _pressEnd() {
     if (!_holding) return;
-    if (_lockArmed) {
-      _session.setBoostLocked(!_session.boostLocked);
-    } else if (!_session.boostLocked) {
-      _session.endBoost();
-    }
-    setState(() {
-      _holding = false;
-      _lockArmed = false;
-    });
+    setState(() => _holding = false);
+    _session.endBoost();
   }
 
   Future<void> _sheet(WidgetBuilder builder, {bool fitContent = false}) async {
@@ -457,10 +442,8 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       onFailure: _saveFailed,
       onMiniWindow: widget.onMiniWindow,
       section: section,
-      // 小窗在顶栏、投屏在底胶囊（v3），设置表不重复这两行；
-      // 非 v3 表面无投屏钮，保留设置表里的唯一入口。
       showMiniWindow: false,
-      showCast: !_v3,
+      showCast: !_v3 || !_showCastShortcut,
     ),
   );
 
@@ -632,7 +615,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                   onLongPressStart: _pinching || _session.locked
                       ? null
                       : (details) => _pressStart(details, constraints.maxWidth),
-                  onLongPressMoveUpdate: _session.locked ? null : _pressMove,
                   onLongPressEnd: _session.locked ? null : (_) => _pressEnd(),
                   onLongPressCancel: _session.locked ? null : _pressEnd,
                 ),
@@ -658,7 +640,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     final left = padding.left;
     final right = padding.right;
     final bottom = padding.bottom;
-    final locked = session.boostLocked;
     _syncSystemBars();
     return Stack(
       fit: StackFit.expand,
@@ -676,7 +657,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               const IgnorePointer(
                 child: Align(
                   alignment: Alignment.bottomCenter,
-                  child: _Shade(height: 300, top: false),
+                  child: _Shade(height: 168, top: false),
                 ),
               ),
               Positioned(
@@ -805,7 +786,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             height: bottom,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: session.locked ? null : session.togglePlayback,
+              onTap: session.locked ? null : _tap,
               onVerticalDragStart: session.locked ? null : (_) {},
             ),
           ),
@@ -814,7 +795,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           right: right,
           bottom:
               bottom +
-              (_v3 ? 250 : 140) +
+              (_v3 ? 108 : 140) +
               (session.detail.seasons.length > 1 ? 46 : 0),
           child: FadePresence(
             scaleFrom: .9,
@@ -828,60 +809,13 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         Positioned(
           left: left,
           right: right,
-          top: padding.top + 76,
+          top: padding.top + (_chromeShown ? 60 : 10),
           child: FadePresence(
             child: _holding
                 ? IgnorePointer(child: Center(child: _boostBadge()))
                 : null,
           ),
         ),
-        if (_holding) ...[
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: bottom + _maskHeight,
-            child: IgnorePointer(
-              child: ColoredBox(
-                color: Colors.black,
-                child: Padding(
-                  padding: EdgeInsets.only(bottom: bottom),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    spacing: 8,
-                    children: [
-                      Icon(
-                        !_lockArmed
-                            ? Icons.fast_forward_rounded
-                            : locked
-                            ? Icons.lock_open_rounded
-                            : Icons.lock_rounded,
-                        size: 20,
-                        color: Colors.white,
-                      ),
-                      Text(
-                        tr(
-                          switch ((_lockArmed, locked)) {
-                            (true, true) => '松手取消 {0}',
-                            (true, false) => '松手锁定 {0}',
-                            (false, true) => '下滑松手取消 {0}',
-                            (false, false) => '下滑松手锁定 {0}',
-                          },
-                          [session.store.playbackPreferences.boostLabel],
-                        ),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
         FadePresence(
           child: _hint.isEmpty
               ? null
@@ -942,11 +876,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     );
   }
 
-  /// 竖屏底部控制区：与横屏小窗/全屏同一套控件、同一顺序——
-  /// 进度+时间、双玻璃胶囊（左播放/上一集/下一集，右选集/全屏）、
-  /// 倍速/清晰度/弹幕/设置四方卡（横屏宽度够时是胶囊文字/图标，
-  /// 竖屏空间大用带字卡，顺序图标一致）、投屏胶囊。
-  /// 小窗在顶栏（与横屏一致），不再占底胶囊；选集/上/下集只出现一次。
+  /// 与横屏共用胶囊。进度和时间在上，所有快捷操作只占一行。
   Widget _bottomCard(
     BuildContext context, {
     required double left,
@@ -962,7 +892,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 10,
+        spacing: 4,
         children: [
           if (session.detail.seasons.length > 1)
             PlayerSeasonStrip(
@@ -995,221 +925,134 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               ),
             ],
           ),
-          Row(
-            children: [
-              _capsule([
-                _capsuleIcon(
-                  session.paused
-                      ? Icons.play_arrow_rounded
-                      : Icons.pause_rounded,
-                  session.paused ? tr('播放') : tr('暂停'),
-                  session.ready
-                      ? () {
-                          setState(_wake);
-                          session.togglePlayback();
-                        }
-                      : null,
-                  iconSize: 26,
-                  animated: true,
-                ),
-                _capsuleIcon(
-                  Icons.skip_previous_rounded,
-                  tr('上一集'),
-                  session.hasPrevious
-                      ? () {
-                          setState(_wake);
-                          unawaited(session.previous());
-                        }
-                      : null,
-                ),
-                _capsuleIcon(
-                  Icons.skip_next_rounded,
-                  tr('下一集'),
-                  session.hasNextOrSeason
-                      ? () {
-                          setState(_wake);
-                          unawaited(session.next());
-                        }
-                      : null,
-                ),
-              ]),
-              const Spacer(),
-              _capsule([
-                PlayerControlText(
-                  text: tr('选集'),
-                  label: tr('选集'),
-                  bold: true,
-                  onPressed: () {
-                    setState(_wake);
-                    unawaited(_openEpisodes());
-                  },
-                ),
-                if (widget.onFullscreen case final onFullscreen?)
-                  _capsuleIcon(Icons.fullscreen_rounded, tr('全屏'), () {
-                    setState(_wake);
-                    onFullscreen();
-                  }),
-              ]),
-            ],
-          ),
-          Row(
-            spacing: 10,
-            children: [
-              _squareCard(
-                icon: Icons.speed_rounded,
-                label: tr('倍速'),
-                value: speedLabel(session.speed),
-                onTap: () =>
-                    unawaited(_openSettings(PlaybackSettingsSection.speed)),
-              ),
-              _squareCard(
-                icon: Icons.high_quality_rounded,
-                label: tr('清晰度'),
-                value: session.qualityLabel,
-                onTap: () =>
-                    unawaited(_openSettings(PlaybackSettingsSection.quality)),
-              ),
-              if (session.danmakuSupported)
-                _squareCard(
-                  icon: session.danmakuEnabled
-                      ? Icons.subtitles_rounded
-                      : Icons.subtitles_off_rounded,
-                  label: tr('弹幕'),
-                  value: session.danmakuEnabled ? tr('开') : tr('关'),
-                  active: session.danmakuEnabled,
-                  onTap: () => unawaited(
-                    session.toggleDanmaku().catchError((Object _) {
-                      _saveFailed();
-                    }),
-                  ),
-                )
-              else
-                // 无弹幕时第三卡放画面比例：选集已在右胶囊，不重复。
-                _squareCard(
-                  icon: Icons.aspect_ratio_rounded,
-                  label: tr('画面比例'),
-                  value: session.videoFit.label,
-                  onTap: () =>
-                      unawaited(_openSettings(PlaybackSettingsSection.fit)),
-                ),
-              // 第四卡恒为设置：小窗在顶栏，不再重复放小窗卡。
-              _squareCard(
-                icon: Icons.settings_rounded,
-                label: tr('设置'),
-                value: tr('播放设置'),
-                onTap: () => unawaited(_openSettings()),
-              ),
-            ],
-          ),
-          if (castSupported)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Material(
-                color: V3.glassCard,
-                shape: const StadiumBorder(
-                  side: BorderSide(color: V3.glassCardBorder),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () => unawaited(startCast(context, session)),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 9,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 8,
-                      children: [
-                        const Icon(
-                          Icons.cast_rounded,
-                          size: 18,
-                          color: Colors.white,
-                        ),
-                        Text(
-                          tr('推送到其他设备'),
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          _actions(),
         ],
       ),
     );
   }
 
-  Widget _capsule(List<Widget> children) =>
-      PlayerGlassCapsule(children: children);
+  double get _actionWidth =>
+      MediaQuery.sizeOf(context).width - _bars.horizontal - 28;
 
-  Widget _capsuleIcon(
-    IconData icon,
-    String label,
-    VoidCallback? onPressed, {
-    double iconSize = 24,
-    bool animated = false,
-  }) => PlayerControlIcon(
-    icon: icon,
-    label: label,
-    onPressed: onPressed,
-    iconSize: iconSize,
-    animated: animated,
-  );
+  bool get _showCastShortcut => castSupported && _actionWidth >= 500;
 
-  Widget _squareCard({
-    required IconData icon,
-    required String label,
-    required String value,
-    required VoidCallback onTap,
-    bool active = false,
-  }) => Expanded(
-    child: Material(
-      color: Colors.white.withValues(alpha: .07),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: V3.glassCardBorder),
+  Widget _actions() {
+    final session = _session;
+    // 每个触控区 44，两个胶囊各留 16 内边距，中间至少留 8。
+    final slots = ((_actionWidth - 40) / 44).floor();
+    final full = widget.onFullscreen;
+    final previous = slots >= (full == null ? 5 : 6);
+    final spare = slots - 4 - (previous ? 1 : 0) - (full == null ? 0 : 1);
+    Widget icon(
+      IconData data,
+      String label,
+      VoidCallback? onPressed, {
+      bool animated = false,
+      Color? color,
+    }) => SizedBox.square(
+      dimension: 44,
+      child: PlayerControlIcon(
+        icon: data,
+        label: label,
+        iconSize: animated ? 25 : 21,
+        size: 44,
+        color: color,
+        animated: animated,
+        onPressed: onPressed == null
+            ? null
+            : () {
+                setState(_wake);
+                onPressed();
+              },
       ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: SizedBox(
-          height: 82,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            spacing: 4,
-            children: [
-              Icon(icon, size: 24, color: active ? V3.switchOn : Colors.white),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
-              Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: Colors.white.withValues(alpha: .55),
-                ),
-              ),
-            ],
+    );
+    Widget text(String value, String label, VoidCallback onPressed) =>
+        SizedBox.square(
+          dimension: 44,
+          child: TextButton(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: onPressed,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(value, semanticsLabel: label, maxLines: 1),
+            ),
           ),
+        );
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        PlayerGlassCapsule(
+          children: [
+            icon(
+              session.paused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+              session.paused ? tr('播放') : tr('暂停'),
+              session.ready ? session.togglePlayback : null,
+              animated: true,
+            ),
+            if (previous)
+              icon(
+                Icons.skip_previous_rounded,
+                tr('上一集'),
+                session.hasPrevious ? session.previous : null,
+              ),
+            icon(
+              Icons.skip_next_rounded,
+              tr('下一集'),
+              session.hasNextOrSeason ? session.next : null,
+            ),
+          ],
         ),
-      ),
-    ),
-  );
+        PlayerGlassCapsule(
+          children: [
+            if (spare >= 1)
+              text(
+                speedLabel(session.speed),
+                tr('倍速'),
+                () => _openSettings(PlaybackSettingsSection.speed),
+              ),
+            if (spare >= 3)
+              text(
+                session.qualityLabel,
+                tr('清晰度'),
+                () => _openSettings(PlaybackSettingsSection.quality),
+              ),
+            if (spare >= 2)
+              if (session.danmakuSupported)
+                icon(
+                  session.danmakuEnabled
+                      ? Icons.subtitles_rounded
+                      : Icons.subtitles_off_rounded,
+                  session.danmakuEnabled ? tr('关闭弹幕') : tr('打开弹幕'),
+                  () => unawaited(
+                    session.toggleDanmaku().catchError(
+                      (Object _) => _saveFailed(),
+                    ),
+                  ),
+                  color: session.danmakuEnabled ? V3.switchOn : null,
+                )
+              else
+                icon(
+                  Icons.aspect_ratio_rounded,
+                  tr('画面比例'),
+                  () => _openSettings(PlaybackSettingsSection.fit),
+                ),
+            icon(Icons.settings_rounded, tr('播放设置'), _openSettings),
+            text(tr('选集'), tr('选集'), _openEpisodes),
+            if (_showCastShortcut)
+              icon(
+                Icons.cast_rounded,
+                tr('投屏'),
+                () => startCast(context, session),
+              ),
+            if (full != null) icon(Icons.fullscreen_rounded, tr('全屏'), full),
+          ],
+        ),
+      ],
+    );
+  }
 
   Widget _header() {
     final session = _session;
@@ -1339,7 +1182,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
         inactiveTrackColor: Colors.white.withValues(alpha: .25),
         secondaryActiveTrackColor: Colors.white.withValues(alpha: .4),
         thumbShape: RoundSliderThumbShape(
-          enabledThumbRadius: dragging ? 10 : (_v3 ? 9 : 6),
+          enabledThumbRadius: dragging ? 10 : 6,
         ),
         overlayShape: SliderComponentShape.noOverlay,
         trackShape: const RoundedRectSliderTrackShape(),
@@ -1439,8 +1282,8 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
   }
 
   Widget _boostBadge() => Container(
-    height: 32,
-    padding: const EdgeInsets.symmetric(horizontal: 14),
+    height: 28,
+    padding: const EdgeInsets.symmetric(horizontal: 10),
     decoration: BoxDecoration(
       color: Colors.black.withValues(alpha: .5),
       borderRadius: BorderRadius.circular(16),
