@@ -97,11 +97,13 @@ public class VideoOutput: NSObject {
     }
 
     if enableHardwareAcceleration,
-      let output = TextureVideoToolbox(handle: handle, updateCallback: { [weak self] in
-        self?.updateCallback()
+      let output = TextureVideoToolbox(handle: handle, updateCallback: { [weak self, worker = self.worker] in
+        // Only acquire the owner on the worker, never on mpv's callback thread.
+        worker.enqueue { [weak self] in self?._updateCallback() }
       }) {
       ownsFrameBuffers = true
-      texture = SafeResizableTexture(output)
+      // Only the serial worker renders. The texture locks its own pixel buffer.
+      texture = output
     } else {
       texture = SafeResizableTexture(
         TextureSW(
@@ -150,6 +152,9 @@ public class VideoOutput: NSObject {
   }
 
   private func _updateCallback() {
+    if let output = texture as? TextureVideoToolbox, !output.hasPendingFrame() {
+      return
+    }
     let size = videoSize
 
     if (size.width == 0 || size.height == 0) && !ownsFrameBuffers {

@@ -1686,6 +1686,7 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
   final List<StreamSubscription<Duration>> _subscriptions = [];
   final Stopwatch _throttle = Stopwatch();
   AndroidExoPlayer? _highFreqTarget;
+  int? _lastClockSecond;
 
   @override
   void initState() {
@@ -1729,7 +1730,17 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
 
   void _onProgress(Duration _) {
     if (!mounted) return;
-    final interval = widget.minInterval;
+    var interval = widget.minInterval;
+    if (defaultTargetPlatform == TargetPlatform.iOS && interval == Duration.zero) {
+      // 时间文本只显示整秒。滑块仅限制播放事件，用户拖动仍由手势实时刷新。
+      if (!widget.listenBuffer) {
+        final second = widget.player.state.position.inSeconds;
+        if (_lastClockSecond == second) return;
+        _lastClockSecond = second;
+      } else {
+        interval = const Duration(milliseconds: 100);
+      }
+    }
     if (interval > Duration.zero) {
       if (_throttle.isRunning && _throttle.elapsed < interval) return;
       _throttle
@@ -1740,6 +1751,7 @@ class _PlaybackProgressBuilderState extends State<PlaybackProgressBuilder> {
   }
 
   void _cancel() {
+    _lastClockSecond = null;
     final target = _highFreqTarget;
     if (target != null) {
       _highFreqTarget = null;

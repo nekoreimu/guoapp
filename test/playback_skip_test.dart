@@ -133,6 +133,29 @@ void main() {
   });
 
   group('SkipMemory', () {
+    test('reuses rules until another writer changes the preferences', () async {
+      SharedPreferences.setMockInitialValues({});
+      final preferences = await SharedPreferences.getInstance();
+      final reader = SkipMemory(preferences);
+      final writer = SkipMemory(preferences);
+      const drama = Drama(id: '42', source: 'hongguo', title: '剧');
+      const first = SkipRule(introSeconds: 10);
+      const second = SkipRule(outroSeconds: 15);
+
+      await writer.save(drama, first);
+      final cached = reader.ruleOf(drama);
+      expect(cached, first);
+      expect(reader.ruleOf(drama), same(cached));
+      await writer.save(drama, second);
+      expect(reader.ruleOf(drama), second);
+      await writer.clear(drama);
+      expect(reader.ruleOf(drama), isNull);
+      await writer.save(drama, first);
+      expect(reader.ruleOf(drama), first);
+      await preferences.remove('skipSegments.v1');
+      expect(reader.ruleOf(drama), isNull);
+    });
+
     test('saves per drama, keyed by source and id, and clears', () async {
       SharedPreferences.setMockInitialValues({});
       final preferences = await SharedPreferences.getInstance();

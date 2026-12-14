@@ -103,16 +103,37 @@ class SkipMemory {
 
   static String keyOf(Drama drama) => '${drama.source}:${drama.id}';
 
-  Map<String, dynamic> _read() {
+  // 播放进度频繁查询同一部剧。保留最近一次结果（含未命中），
+  // 用偏好里的原始字符串检测其他页面写入或恢复备份。
+  String? _cachedRaw;
+  String? _cachedKey;
+  SkipRule? _cachedRule;
+
+  Map<String, dynamic> _decode(String? raw) {
+    if (raw == null || raw.isEmpty) return {};
     try {
-      final decoded = jsonDecode(preferences.getString(_key) ?? '{}');
-      return decoded is Map ? Map<String, dynamic>.from(decoded) : {};
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : {};
     } catch (_) {
       return {};
     }
   }
 
-  SkipRule? ruleOf(Drama drama) => SkipRule.fromJson(_read()[keyOf(drama)]);
+  SkipRule? ruleOf(Drama drama) {
+    final raw = preferences.get(_key);
+    if (raw is! String) return null;
+    final key = keyOf(drama);
+    if (raw == _cachedRaw && key == _cachedKey) return _cachedRule;
+    final rule = SkipRule.fromJson(_decode(raw)[key]);
+    _cachedRaw = raw;
+    _cachedKey = key;
+    return _cachedRule = rule;
+  }
+
+  Map<String, dynamic> _read() {
+    final raw = preferences.get(_key);
+    return raw is String ? _decode(raw) : {};
+  }
 
   Future<void> save(Drama drama, SkipRule rule) async {
     final rows = _read()..remove(keyOf(drama));

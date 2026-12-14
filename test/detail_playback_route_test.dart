@@ -109,6 +109,38 @@ void main() {
   setUpAll(installSourceFixture);
   final back = find.byTooltip('返回详情页');
 
+  testWidgets('iOS clock skips ticks in the same second and follows seeks', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      final player = FakePlayer();
+      var builds = 0;
+      await tester.pumpWidget(
+        PlaybackProgressBuilder(
+          player: player,
+          listenBuffer: false,
+          builder: (_) {
+            builds++;
+            return const SizedBox.shrink();
+          },
+        ),
+      );
+      for (final ms in [1000, 1100, 1700, 1999]) {
+        player.progress(Duration(milliseconds: ms));
+        await tester.pump();
+      }
+      expect(builds, 2);
+      player.progress(const Duration(seconds: 2));
+      await tester.pump();
+      player.progress(Duration.zero);
+      await tester.pump();
+      expect(builds, 4);
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   testWidgets(
     'portrait episode picker only switches episodes and restores controls',
     (tester) async {

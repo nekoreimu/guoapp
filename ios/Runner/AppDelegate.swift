@@ -1,4 +1,5 @@
 import Flutter
+import Darwin
 import UIKit
 import DuanjuCore
 import CFNetwork
@@ -36,6 +37,15 @@ import MediaPlayer
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DeviceSettings") {
       let channel = FlutterMethodChannel(name: "duanju/device", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in
+        if call.method == "processCpuMicros" {
+          var time = timespec()
+          guard clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &time) == 0 else {
+            result(nil)
+            return
+          }
+          result(Int64(time.tv_sec) * 1_000_000 + Int64(time.tv_nsec) / 1_000)
+          return
+        }
         if call.method == "battery" {
           let device = UIDevice.current
           device.isBatteryMonitoringEnabled = true

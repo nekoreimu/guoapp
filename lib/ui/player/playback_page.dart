@@ -101,7 +101,7 @@ class _PlaybackPageState extends State<PlaybackPage> {
   bool _televisionCached = false;
   BackgroundPlaybackController? _backgroundPlayback;
   Player? _bound;
-  final _playbackStreams = <StreamSubscription<Object>>[];
+  StreamSubscription<bool>? _playingSubscription;
 
   PlaybackSession get _session => widget.handle.session;
 
@@ -733,49 +733,37 @@ class _PlaybackPageState extends State<PlaybackPage> {
   }
 
   void _bind() {
+    // iOS 画中画已关闭，无需为它监听每次进度变化。
+    if (Platform.isIOS) return;
     final player = _session.player;
     if (identical(player, _bound)) return;
     _unbind();
     _bound = player;
-    final stream = player.stream;
-    for (final changes in <Stream<Object>>[
-      stream.playing,
-      if (Platform.isIOS) ...[
-        stream.position,
-        stream.duration,
-        stream.buffering,
-        stream.rate,
-        stream.completed,
-      ],
-    ]) {
-      _playbackStreams.add(changes.listen((_) => _sync()));
-    }
+    _playingSubscription = player.stream.playing.listen((_) => _sync());
   }
 
   void _unbind() {
-    for (final subscription in _playbackStreams) {
-      unawaited(subscription.cancel());
-    }
-    _playbackStreams.clear();
+    unawaited(_playingSubscription?.cancel());
+    _playingSubscription = null;
+    _bound = null;
   }
 
   void _sync() {
     if (!mounted) return;
-    final session = _session;
-    final state = session.player.state;
     if (Platform.isIOS) {
       // iOS 侧彻底关闭画中画：不再把播放状态同步给原生控制器，
       // 系统就没有可自动接管的内容，退到后台不会弹悬浮小窗。
       _pip.updateIOS(null);
-    } else {
-      _pip.update(
-        aspectRatio: session.aspectRatio,
-        playing: state.playing,
-        hasPrevious: session.hasPrevious,
-        hasNext: session.hasNextOrSeason,
-        autoEnter: false,
-      );
+      return;
     }
+    final session = _session;
+    _pip.update(
+      aspectRatio: session.aspectRatio,
+      playing: session.player.state.playing,
+      hasPrevious: session.hasPrevious,
+      hasNext: session.hasNextOrSeason,
+      autoEnter: false,
+    );
     _pip.resize(session.aspectRatio);
   }
 

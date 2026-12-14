@@ -600,7 +600,7 @@ void main() {
   });
 
   test(
-    'the next episode opens near the end and keeps loading while paused',
+    'standby preloads at 15 seconds even while paused after playback',
     () async {
       final repository = _PlaybackRepository();
       final store = await openStore();
@@ -612,19 +612,19 @@ void main() {
       );
 
       session.togglePlayback();
-      player.state = player.state.copyWith(buffer: _seconds(24));
-      player.progress(_seconds(20), duration: _seconds(100));
+      player.state = player.state.copyWith(buffer: _seconds(19));
+      player.progress(_seconds(14), duration: _seconds(100));
       await Future<void>.delayed(const Duration(milliseconds: 700));
       await pumpEventQueue();
       expect(repository.preloaded, isEmpty);
       expect(session.standbyIndex, -1);
 
-      player.state = player.state.copyWith(buffer: _seconds(64));
-      player.progress(_seconds(60), duration: _seconds(100));
+      player.progress(_seconds(15), duration: _seconds(100));
       await Future<void>.delayed(const Duration(milliseconds: 700));
       await pumpEventQueue();
 
       expect(player.state.playing, isFalse);
+      expect(repository.preloaded, [2]);
       expect(session.standbyIndex, 1);
     },
   );

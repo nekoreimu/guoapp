@@ -7,6 +7,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'aggregate_search.dart';
 import 'android_exo_player.dart';
+import 'app_device.dart';
 import 'app_language.dart';
 import 'core_bridge.dart';
 import 'danmaku_controller.dart';
@@ -192,7 +193,9 @@ class PlaybackSession extends ChangeNotifier {
         _buffering(buffering);
         _sync();
       }),
-      stream.buffer.listen((_) => _syncPreload()),
+      // iOS 队列依据进度、播放与缓冲状态预载，不依赖缓冲区末尾的位置。
+      if (queue is! IOSMpvQueuePlayer)
+        stream.buffer.listen((_) => _syncPreload()),
       for (final changes in [stream.duration, stream.rate])
         changes.listen((_) {
           _checkSkip();
@@ -231,6 +234,57 @@ class PlaybackSession extends ChangeNotifier {
 
   final _mpvLogSubscriptions = <StreamSubscription<PlayerLog>>[];
   String _videoOutputSession = '';
+  int? _sampledGeneration;
+  Timer? _cpuTimer;
+
+  // 每集预热后只读取两次进程 CPU 时间。100% 代表占满一个逻辑核。
+  void _scheduleCpuSample(int ticket) {
+    if (preview || incognito || _sampledGeneration == ticket) return;
+    _sampledGeneration = ticket;
+    _cpuTimer?.cancel();
+    final seek = _seekSequence;
+    final rate = player.state.rate;
+    bool eligible() =>
+        _current(ticket) &&
+        _visible &&
+        !_videoHidden &&
+        !incognito &&
+        _shouldMonitorHealth &&
+        player.state.playing &&
+        !player.state.buffering &&
+        player.state.rate == rate &&
+        _seekSequence == seek;
+
+    Future<int?> cpuMicros() async {
+      try {
+        return await AppDevice.channel.invokeMethod<int>('processCpuMicros');
+      } catch (_) {
+        return null;
+      }
+    }
+
+    _cpuTimer = Timer(const Duration(seconds: 5), () async {
+      if (!eligible()) return;
+      final start = await cpuMicros();
+      if (start == null || !eligible()) return;
+      final elapsed = Stopwatch()..start();
+      final position = player.state.position;
+      _cpuTimer = Timer(const Duration(seconds: 15), () async {
+        if (!eligible()) return;
+        final end = await cpuMicros();
+        if (end == null || end < start || !eligible()) return;
+        final wall = elapsed.elapsed;
+        final advanced = player.state.position - position;
+        if ((advanced - wall * rate).abs() > const Duration(seconds: 1)) return;
+        final percent = (end - start) * 100 / wall.inMicroseconds;
+        await _recordVideoDiagnostic(
+          'ios_cpu_percent=${percent.toStringAsFixed(1)} '
+          'window_ms=${wall.inMilliseconds} rate=$rate '
+          'danmaku=$_danmakuEnabled local=${_plan?.local}',
+        ).catchError((Object _) {});
+      });
+    });
+  }
 
   bool get incognito => store.isIncognito(detail.drama.source);
 
@@ -296,6 +350,7 @@ class PlaybackSession extends ChangeNotifier {
     }
     if (platform is! NativePlayer) return;
     _videoOutputSession = session;
+    if (Platform.isIOS) _scheduleCpuSample(_generation);
     final decoder = store.playbackPreferences.televisionDecoder.name;
     final values = <String, String>{};
     for (final name in [
@@ -548,15 +603,16 @@ class PlaybackSession extends ChangeNotifier {
   bool get danmakuEnabled => _danmakuEnabled;
   bool get directPlayback => isDirectSource(detail.drama.source);
 
+  late final _skipMemory = SkipMemory(store.preferences);
+
   /// 本剧片头/片尾：按剧记忆优先，否则用全局默认。
   SkipRule get skipRule =>
-      SkipMemory(store.preferences).ruleOf(detail.drama) ??
+      _skipMemory.ruleOf(detail.drama) ??
       SkipRule(
         introSeconds: store.playbackPreferences.skipIntroSeconds,
         outroSeconds: store.playbackPreferences.skipOutroSeconds,
       );
-  bool get skipRemembered =>
-      SkipMemory(store.preferences).ruleOf(detail.drama) != null;
+  bool get skipRemembered => _skipMemory.ruleOf(detail.drama) != null;
   bool get backgroundPlayback => _backgroundPlayback;
   bool get keepPlayingOnExit =>
       _listenOnly || store.playbackPreferences.keepPlayingOnExit;
@@ -820,6 +876,7 @@ class PlaybackSession extends ChangeNotifier {
       buffering: state.buffering,
       foreground: _foreground && !_docked,
       available:
+          _danmakuEnabled &&
           ready &&
           _openedIndex == _index &&
           _usable &&
@@ -3169,7 +3226,7 @@ class PlaybackSession extends ChangeNotifier {
       introSeconds: introSeconds,
       outroSeconds: outroSeconds,
     );
-    await SkipMemory(store.preferences).save(detail.drama, next);
+    await _skipMemory.save(detail.drama, next);
     // 调大片头/改片尾后允许本集按新值再触发一次。
     if (introSeconds != null &&
         introSeconds > player.state.position.inSeconds) {
@@ -3183,7 +3240,7 @@ class PlaybackSession extends ChangeNotifier {
   /// 清除本剧记忆，回到全局默认。
   Future<void> clearSkipMemory() async {
     if (!_usable) throw StateError(tr('当前用户已变更'));
-    await SkipMemory(store.preferences).clear(detail.drama);
+    await _skipMemory.clear(detail.drama);
     _resetSkip();
     _notify();
     _checkSkip();
@@ -3321,6 +3378,7 @@ class PlaybackSession extends ChangeNotifier {
     MediaControls.instance.release(this);
     _saveTimer?.cancel();
     _saveTimer = null;
+    _cpuTimer?.cancel();
     _healthTimer?.cancel();
     _healthTimer = null;
     _errorTimer?.cancel();

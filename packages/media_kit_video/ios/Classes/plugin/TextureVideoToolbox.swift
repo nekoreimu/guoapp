@@ -48,7 +48,8 @@ final class TextureVideoToolbox: NSObject, FlutterTexture, ResizableTextureProto
     }
     updateScheduled = true
     updateLock.unlock()
-    DispatchQueue.main.async { [weak self] in self?.updateCallback() }
+    // The callback only enqueues work. Never call mpv or Flutter on this thread.
+    updateCallback()
   }
 
   deinit {
@@ -60,11 +61,19 @@ final class TextureVideoToolbox: NSObject, FlutterTexture, ResizableTextureProto
 
   func resize(_ size: CGSize) {}
 
-  func render(_ size: CGSize) {
-    guard let context else { return }
+  // Run on the video worker. Reset before polling so a concurrent callback
+  // queues another poll, even when this one does not have a frame yet.
+  func hasPendingFrame() -> Bool {
+    guard let context else { return false }
     updateLock.lock()
     updateScheduled = false
     updateLock.unlock()
+    let flags = mpv_render_context_update(context)
+    return (flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue)) != 0
+  }
+
+  func render(_ size: CGSize) {
+    guard let context else { return }
     var frame = Frame()
     let status = withUnsafeMutablePointer(to: &frame) { output in
       var parameters = [
