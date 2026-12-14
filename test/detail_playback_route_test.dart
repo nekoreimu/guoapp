@@ -13,6 +13,7 @@ import 'package:duanju_app/ui/player/landscape_player_page.dart';
 import 'package:duanju_app/ui/player/playback_handle.dart';
 import 'package:duanju_app/ui/player/player_controls.dart';
 import 'package:duanju_app/ui/player/player_surface.dart';
+import 'package:duanju_app/ui/player/player_video.dart';
 import 'package:duanju_app/ui/player/portrait_player_page.dart';
 import 'package:duanju_app/ui/shell/app_shell.dart';
 import 'package:duanju_app/ui/widgets/follow_button.dart';
@@ -53,6 +54,8 @@ Future<BackgroundPlaybackController> _play(
   FormFactor form = FormFactor.phone,
   bool autoHide = true,
   bool inShell = false,
+  bool v3 = true,
+  String description = '',
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize =
@@ -61,6 +64,7 @@ Future<BackgroundPlaybackController> _play(
   addTearDown(tester.view.resetDevicePixelRatio);
   final store = (await tester.runAsync(() async {
     final store = await openStore();
+    if (!v3) await store.setV3Ui(false);
     if (wide) await store.setPlayerWide(true);
     await store.setPlaybackPreferences(
       store.playbackPreferences.copyWith(
@@ -72,7 +76,13 @@ Future<BackgroundPlaybackController> _play(
     );
     return store;
   }))!;
-  final show = drama('example', episodes: 3);
+  final show = Drama(
+    id: 'hongguo:example',
+    source: 'hongguo',
+    title: 'example',
+    description: description,
+    episodes: 3,
+  );
   final detail = dramaDetail(show, count: 3);
   final repository = _Repository()
     ..details[show.id] = detail
@@ -235,6 +245,109 @@ void main() {
       background.stop();
     },
   );
+
+  for (final (form, size, v3) in [
+    (FormFactor.phone, const Size(320, 640), true),
+    (FormFactor.phone, const Size(390, 844), false),
+    (FormFactor.pad, const Size(834, 1194), true),
+  ]) {
+    testWidgets(
+      'wide video fills portrait viewport with working gestures ($form, v3=$v3)',
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+      (tester) async {
+        const insets = FakeViewPadding(top: 47, bottom: 34);
+        tester.view.padding = insets;
+        tester.view.viewPadding = insets;
+        addTearDown(tester.view.resetPadding);
+        addTearDown(tester.view.resetViewPadding);
+        final center = size.center(Offset.zero);
+        final background = await _play(
+          tester,
+          landscape: true,
+          viewport: size,
+          form: form,
+          v3: v3,
+          description: 'PORTRAIT SYNOPSIS SENTINEL',
+        );
+        final session = tester
+            .widget<LandscapePlayerPage>(find.byType(LandscapePlayerPage))
+            .handle
+            .session;
+        final player = session.player as FakePlayer;
+        expect(tester.getRect(find.byType(PlayerVideo)), Offset.zero & size);
+        expect(find.text('暂无简介'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byType(LandscapePlayerPage),
+            matching: find.text('PORTRAIT SYNOPSIS SENTINEL'),
+          ),
+          findsNothing,
+        );
+        expect(find.text(session.detail.drama.title), findsOneWidget);
+        final fullscreen = find.byTooltip('全屏');
+        expect(tester.getTopLeft(back).dy, greaterThanOrEqualTo(insets.top));
+        expect(
+          tester.getBottomRight(fullscreen).dy,
+          lessThanOrEqualTo(size.height - insets.bottom),
+        );
+
+        Future<void> doubleTap(Offset point) async {
+          await tester.tapAt(point);
+          await tester.pump(const Duration(milliseconds: 120));
+          await tester.tapAt(point);
+          await tester.pumpAndSettle();
+        }
+
+        await doubleTap(center);
+        expect(session.paused, isTrue);
+        await doubleTap(center);
+        expect(session.paused, isFalse);
+        await tester.tapAt(center);
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pumpAndSettle();
+        expect(back.hitTestable(), findsNothing);
+
+        // The lower letterbox used to contain the synopsis.
+        final swipe = await tester.startGesture(
+          Offset(size.width * .25, size.height * .78),
+        );
+        final before = player.state.position;
+        for (var i = 0; i < 12; i++) {
+          await swipe.moveBy(const Offset(8, 0));
+        }
+        await tester.pump(const Duration(milliseconds: 100));
+        await swipe.up();
+        await tester.pumpAndSettle();
+        expect(
+          player.state.position,
+          greaterThan(before + const Duration(seconds: 5)),
+        );
+        final afterSwipe = player.state.position;
+        await doubleTap(Offset(size.width * .9, center.dy));
+        await tester.pump(const Duration(milliseconds: 750));
+        expect(player.state.position, afterSwipe + const Duration(seconds: 10));
+        await doubleTap(Offset(size.width * .1, center.dy));
+        await tester.pump(const Duration(milliseconds: 750));
+        expect(player.state.position, afterSwipe);
+        await tester.tapAt(center);
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pumpAndSettle();
+        final slider = find.byType(Slider).hitTestable();
+        final beforeSlider = player.state.position;
+        await tester.drag(slider, const Offset(40, 0));
+        await tester.pumpAndSettle();
+        expect(
+          player.state.position,
+          greaterThan(beforeSlider + const Duration(seconds: 10)),
+        );
+        await tester.tap(back);
+        await tester.pumpAndSettle();
+        expect(find.byType(DetailPage), findsOneWidget);
+        expect(find.byType(DockedPlaybackBar), findsOneWidget);
+        background.stop();
+      },
+    );
+  }
 
   for (final wideVideo in [false, true]) {
     testWidgets('iPad uses mobile controls on rotation (wide: $wideVideo)', (
@@ -455,15 +568,24 @@ void main() {
     background.stop();
   });
 
-  testWidgets('portrait respects disabled auto-hide', (tester) async {
-    final background = await _play(tester, autoHide: false);
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpAndSettle();
-    expect(back.hitTestable(), findsOneWidget);
-    await tester.tap(back);
-    await tester.pumpAndSettle();
-    background.stop();
-  });
+  for (final wideVideo in [false, true]) {
+    testWidgets('portrait respects disabled auto-hide (wide: $wideVideo)', (
+      tester,
+    ) async {
+      final background = await _play(
+        tester,
+        landscape: wideVideo,
+        viewport: const Size(390, 844),
+        autoHide: false,
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(back.hitTestable(), findsOneWidget);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      background.stop();
+    });
+  }
 
   testWidgets('picking another episode starts it and closes the picker', (
     tester,

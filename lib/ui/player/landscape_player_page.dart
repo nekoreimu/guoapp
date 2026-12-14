@@ -57,7 +57,7 @@ class LandscapePlayerPage extends StatefulWidget {
   final VoidCallback? onFullscreen;
   final bool followSensor;
 
-  /// 入页即转横屏全屏；全屏返回直接退页，不落小窗页。
+  /// 入页即转横屏，返回时直接退页，不切回竖屏。
   final bool startFullscreen;
   final VoidCallback? onMiniWindow;
   final bool videoVisible;
@@ -208,6 +208,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
 
   void _scheduleHide() {
     _hideTimer?.cancel();
+    if (!_session.store.playbackPreferences.autoHideControls) return;
     _hideTimer = Timer(const Duration(seconds: 3), () {
       if (!mounted || _pinned || !_visible) return;
       setState(() => _visible = false);
@@ -255,15 +256,14 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     _say(tr('已解锁'));
   }
 
-  void _tapUp(TapUpDetails details, double width, bool full) {
+  void _tapUp(TapUpDetails details, double width) {
     if (_session.locked) {
       _say(tr('已锁定，点屏幕显示锁图标'));
       return;
     }
     final x = details.localPosition.dx;
-    // 小屏（竖屏小窗）双击任意位置进横屏全屏，与全屏按钮同路；
-    // 全屏里双击仍是中间暂停、两侧快进/快退，不抢。
-    final side = !full || !_session.store.playbackPreferences.doubleTapSeek
+    // 竖屏和横屏共用双击区域：中间播放/暂停，两侧快进/快退。
+    final side = !_session.store.playbackPreferences.doubleTapSeek
         ? 0
         : x < width / 4
         ? -1
@@ -276,14 +276,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     }
     if (_tapTimer?.isActive ?? false) {
       _tapTimer!.cancel();
-      if (!full) {
-        final onFullscreen = widget.onFullscreen;
-        if (onFullscreen != null) {
-          onFullscreen();
-        } else {
-          _rotate(false);
-        }
-      } else if (side == 0) {
+      if (side == 0) {
         _session.togglePlayback();
       } else {
         _startStreak(side);
@@ -428,7 +421,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
   @override
   Widget build(BuildContext context) {
     final full = MediaQuery.orientationOf(context) == Orientation.landscape;
-    final theme = Theme.of(context);
     final dark = playerTheme(context);
     final video = Theme(
       data: dark,
@@ -446,32 +438,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           if (!didPop) _back(full);
         },
         child: AnnotatedRegion<SystemUiOverlayStyle>(
-          value: full
-              ? AppTheme.systemBars(Brightness.dark)
-              : AppTheme.systemBars(theme.brightness).copyWith(
-                  statusBarIconBrightness: Brightness.light,
-                  statusBarBrightness: Brightness.dark,
-                ),
-          child: full
-              ? Scaffold(backgroundColor: Colors.black, body: video)
-              : Scaffold(
-                  backgroundColor: theme.colorScheme.surface,
-                  body: Column(
-                    children: [
-                      ColoredBox(
-                        color: Colors.black,
-                        child: SizedBox(
-                          width: double.infinity,
-                          height: MediaQuery.paddingOf(context).top,
-                        ),
-                      ),
-                      AspectRatio(aspectRatio: 16 / 9, child: video),
-                      Expanded(
-                        child: RepaintBoundary(child: _details(context)),
-                      ),
-                    ],
-                  ),
-                ),
+          value: AppTheme.systemBars(Brightness.dark),
+          child: Scaffold(backgroundColor: Colors.black, body: video),
         ),
       ),
     );
@@ -531,20 +499,24 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
           fit: session.videoFit,
           style: session.danmakuStyle,
         ),
-        SwipeControls(
-          session: session,
-          enabled: full && !locked,
-          levels: session.store.playbackPreferences.swipeLevels,
-          episodes: session.store.playbackPreferences.swipeEpisodes,
-          child: LayoutBuilder(
-            builder: (context, constraints) => GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: locked
-                  ? null
-                  : (details) => _tapUp(details, constraints.maxWidth, full),
-              onLongPressStart: locked ? null : (_) => _pressStart(),
-              onLongPressEnd: locked ? null : (_) => _pressEnd(),
-              onLongPressCancel: locked ? null : _pressEnd,
+        Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => _scheduleHide(),
+          child: SwipeControls(
+            session: session,
+            enabled: !locked,
+            levels: session.store.playbackPreferences.swipeLevels,
+            episodes: session.store.playbackPreferences.swipeEpisodes,
+            child: LayoutBuilder(
+              builder: (context, constraints) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: locked
+                    ? null
+                    : (details) => _tapUp(details, constraints.maxWidth),
+                onLongPressStart: locked ? null : (_) => _pressStart(),
+                onLongPressEnd: locked ? null : (_) => _pressEnd(),
+                onLongPressCancel: locked ? null : _pressEnd,
+              ),
             ),
           ),
         ),
@@ -581,7 +553,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 onPointerDown: (_) => _scheduleHide(),
                 child: full
                     ? _fullControls(context, visible)
-                    : _miniControls(context, visible),
+                    : _portraitControls(context, visible),
               ),
             ),
           ),
@@ -599,7 +571,9 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         Positioned(
           left: 0,
           right: 0,
-          top: full ? 24 : 12,
+          top: full
+              ? 24
+              : MediaQuery.paddingOf(context).top + (visible ? 60 : 12),
           child: FadePresence(
             child: session.boosting
                 ? IgnorePointer(child: Center(child: _boostBadge()))
@@ -709,30 +683,33 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     child: _panel == null && _sheets == 0 ? const BackToDetailsButton() : null,
   );
 
-  Widget _miniControls(BuildContext context, bool visible) {
+  Widget _portraitControls(BuildContext context, bool visible) {
     final session = _session;
     final padding = MediaQuery.paddingOf(context);
+    final compact = MediaQuery.sizeOf(context).width - padding.horizontal < 380;
+    final controlSize = compact ? 32.0 : 40.0;
+    final controlIconSize = compact ? 20.0 : 24.0;
     final left = padding.left + 4;
     final right = padding.right + 4;
     return Stack(
       fit: StackFit.expand,
       children: [
-        const IgnorePointer(
+        IgnorePointer(
           child: Align(
             alignment: Alignment.topCenter,
-            child: _Shade(height: 64, top: true),
+            child: _Shade(height: padding.top + 64, top: true),
           ),
         ),
-        const IgnorePointer(
+        IgnorePointer(
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: _Shade(height: 96, top: false),
+            child: _Shade(height: padding.bottom + 96, top: false),
           ),
         ),
         Positioned(
           left: left,
           right: right,
-          top: 0,
+          top: padding.top,
           height: 56,
           child: Row(
             children: [
@@ -769,7 +746,7 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         Positioned(
           left: left,
           right: right,
-          bottom: 4,
+          bottom: padding.bottom + 4,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -788,24 +765,29 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                         ),
                       ),
                     ),
-                    if (_v3) _clock(13, active: visible),
+                    _clock(13, active: visible),
                   ],
                 ),
               ),
               const SizedBox(height: 6),
               SizedBox(
                 height: _v3 ? 48 : 44,
-                child: Builder(
-                  builder: (context) {
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
                     final leftControls = <Widget>[
-                      _playButton(size: 40, iconSize: 26, bare: _v3),
+                      _playButton(
+                        size: controlSize,
+                        iconSize: compact ? 22 : 26,
+                        bare: _v3,
+                      ),
                       _icon(
                         Icons.skip_previous_rounded,
                         tr('上一集'),
                         session.hasPrevious
                             ? () => unawaited(session.previous())
                             : null,
-                        size: 40,
+                        size: controlSize,
+                        iconSize: controlIconSize,
                         bare: _v3,
                       ),
                       _icon(
@@ -814,21 +796,26 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                         session.hasNextOrSeason
                             ? () => unawaited(session.next())
                             : null,
-                        size: 40,
+                        size: controlSize,
+                        iconSize: controlIconSize,
                         bare: _v3,
                       ),
-                      if (!_v3) _clock(13, active: visible),
                     ];
                     // 右胶囊与竖屏/全屏同序：弹幕·设置·选集·全屏
                     // （倍速/清晰度/投屏/比例在播放设置里，宽度够的全屏
                     // 才直接摆出来；弹幕样式也在播放设置里，不再单放调样式钮）。
                     final rightControls = <Widget>[
-                      if (session.danmakuSupported) _danmakuButton(),
+                      if (session.danmakuSupported)
+                        _danmakuButton(
+                          size: controlSize,
+                          iconSize: controlIconSize,
+                        ),
                       _icon(
                         Icons.settings_rounded,
                         tr('播放设置'),
                         _openSettings,
-                        size: 40,
+                        size: controlSize,
+                        iconSize: controlIconSize,
                         bare: _v3,
                       ),
                       _textButton(
@@ -841,25 +828,35 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                         Icons.fullscreen_rounded,
                         tr('全屏'),
                         widget.onFullscreen ?? () => _rotate(false),
-                        size: 40,
+                        size: controlSize,
+                        iconSize: controlIconSize,
                         bare: _v3,
                       ),
                     ];
-                    return _v3
-                        ? Row(
-                            children: [
-                              _capsule(leftControls),
-                              const Spacer(),
-                              _capsule(rightControls),
-                            ],
-                          )
-                        : Row(
-                            children: [
-                              ...leftControls,
-                              const Spacer(),
-                              ...rightControls,
-                            ],
-                          );
+                    // 宽屏两组靠边，空间不足时按比例缩小，避免挤掉全屏按钮。
+                    return FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minWidth: constraints.maxWidth,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          spacing: 8,
+                          children: [
+                            for (final group in [leftControls, rightControls])
+                              if (_v3)
+                                _capsule(group)
+                              else
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: group,
+                                ),
+                          ],
+                        ),
+                      ),
+                    );
                   },
                 ),
               ),
@@ -1157,11 +1154,14 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
         },
       );
 
-  Widget _danmakuButton() => PlayerDanmakuButton(
-    enabled: _session.danmakuEnabled,
-    v3: _v3,
-    onPressed: () => _change(_session.toggleDanmaku),
-  );
+  Widget _danmakuButton({double size = 40, double iconSize = 24}) =>
+      PlayerDanmakuButton(
+        enabled: _session.danmakuEnabled,
+        v3: _v3,
+        onPressed: () => _change(_session.toggleDanmaku),
+        size: size,
+        iconSize: iconSize,
+      );
 
   Widget _icon(
     IconData icon,
@@ -1587,58 +1587,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
             ),
         ],
       ),
-    );
-  }
-
-  // 播放页下方只留简介：选集入口在小窗/全屏控制里，
-  // 下方不再重复一份。
-  Widget _details(BuildContext context) =>
-      SafeArea(top: false, child: _intro(context));
-
-  Widget _intro(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final session = _session;
-    final drama = session.detail.drama;
-    final meta = _v3
-        ? [
-            if (drama.category.isNotEmpty) drama.category,
-            tr('全 {0} 集', [session.detail.episodes.length]),
-            if (drama.releaseLabel != tr('状态未知')) drama.releaseLabel,
-            SourceSite.byId(drama.source).name,
-          ]
-        : [
-            SourceSite.byId(drama.source).name,
-            tr('共 {0} 集', [session.detail.episodes.length]),
-            if (drama.releaseLabel != tr('状态未知')) drama.releaseLabel,
-            if (drama.category.isNotEmpty) drama.category,
-          ];
-    final description = drama.description.trim();
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 8, bottom: 6),
-          child: Text(
-            drama.title,
-            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
-          ),
-        ),
-        Text(
-          meta.join(' · '),
-          style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-        ),
-        const SizedBox(height: 10),
-        Text(
-          description.isEmpty ? tr('暂无简介') : description,
-          style: TextStyle(
-            fontSize: 14,
-            height: 1.6,
-            color: description.isEmpty
-                ? colors.onSurfaceVariant
-                : colors.onSurface,
-          ),
-        ),
-      ],
     );
   }
 }

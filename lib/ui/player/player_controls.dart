@@ -118,17 +118,23 @@ class PlayerDanmakuButton extends StatelessWidget {
     required this.enabled,
     required this.v3,
     required this.onPressed,
+    this.size = 40,
+    this.iconSize = 24,
   });
 
   final bool enabled;
   final bool v3;
   final VoidCallback onPressed;
+  final double size;
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) => PlayerControlIcon(
     icon: enabled ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
     label: enabled ? tr('关闭弹幕') : tr('打开弹幕'),
     onPressed: onPressed,
+    size: size,
+    iconSize: iconSize,
     color: enabled
         ? v3
               ? V3.switchOn
