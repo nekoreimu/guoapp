@@ -199,7 +199,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _say(tr('已解锁'));
   }
 
-  // 单击立即切换播控，双击仍暂停/继续；关闭自动隐藏后仍可手动收起。
+  // 留出完整连点窗口，避免第一次点击先重建遮罩而影响第二次手势。
   void _tap() {
     if (_tapTimer?.isActive ?? false) {
       _tapTimer!.cancel();
@@ -208,14 +208,17 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
       _session.togglePlayback();
       return;
     }
-    if (_chromeShown && !_session.paused && _session.ready && !_dragging) {
-      _idleTimer?.cancel();
-      setState(() => _idle = true);
-    } else {
-      setState(_wake);
-    }
-    _tapTimer = Timer(const Duration(milliseconds: 300), () {
+    final hideAfterSingle =
+        _chromeShown && !_session.paused && _session.ready && !_dragging;
+    if (!hideAfterSingle) setState(_wake);
+    _tapTimer = Timer(const Duration(milliseconds: 400), () {
+      if (!mounted) return;
       _tapTimer = null;
+      if (!hideAfterSingle) return;
+      setState(() {
+        _idleTimer?.cancel();
+        _idle = true;
+      });
     });
   }
 
@@ -689,7 +692,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
                   left: left + 16,
                   right: right + 16,
                   bottom: bottom + 60,
-                  height: 32,
+                  height: 40,
                   child: _progress(context),
                 ),
                 Positioned(
@@ -903,7 +906,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
           Row(
             spacing: 10,
             children: [
-              Expanded(child: SizedBox(height: 28, child: _progress(context))),
+              Expanded(child: SizedBox(height: 40, child: _progress(context))),
               PlaybackProgressBuilder(
                 player: session.player,
                 active: _chromeShown,
@@ -1199,6 +1202,8 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
               formatClock(Duration(milliseconds: value.round())),
           onChangeStart: seekable
               ? (value) {
+                  _tapTimer?.cancel();
+                  _idleTimer?.cancel();
                   _seekTimer?.cancel();
                   _seekTarget = null;
                   setState(() {

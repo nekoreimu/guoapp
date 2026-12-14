@@ -517,6 +517,7 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
     Set<String>? selection,
   ) {
     final drama = item?.drama ?? widget.drama;
+    final showPlaybackBar = AppShellState.of(context) == null;
     return Scaffold(
       appBar: selection == null || item == null
           ? AppBar(
@@ -546,11 +547,13 @@ class _DownloadedDramaPageState extends State<DownloadedDramaPage> {
         child: _content(context, item, selection, inset: 16),
       ),
       bottomNavigationBar: selection == null || item == null
-          ? DockedPlaybackBar(store: widget.store, bottomInset: true)
+          ? showPlaybackBar
+                ? DockedPlaybackBar(store: widget.store, bottomInset: true)
+                : null
           : Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                DockedPlaybackBar(store: widget.store),
+                if (showPlaybackBar) DockedPlaybackBar(store: widget.store),
                 SafeArea(
                   top: false,
                   child: Padding(

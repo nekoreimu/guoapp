@@ -1651,7 +1651,8 @@ class _DetailPageState extends State<DetailPage> with WidgetsBindingObserver {
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          DockedPlaybackBar(store: widget.store),
+          if (AppShellState.of(context) == null)
+            DockedPlaybackBar(store: widget.store),
           if (!_v3)
             Material(
               color: Theme.of(context).colorScheme.surfaceContainerLow,

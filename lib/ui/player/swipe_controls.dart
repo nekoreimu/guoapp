@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../app_device.dart';
@@ -361,6 +362,10 @@ class _SwipeControlsState extends State<SwipeControls> {
       fit: StackFit.expand,
       children: [
         GestureDetector(
+          // 进度按位移累加，快速划动可能只有一次 move。保留竖滑切集的原有阈值。
+          dragStartBehavior: vertical
+              ? DragStartBehavior.start
+              : DragStartBehavior.down,
           onHorizontalDragStart: seek ? _seekStart : null,
           onHorizontalDragUpdate: seek ? _seekUpdate : null,
           onHorizontalDragEnd: seek ? _seekEnd : null,
