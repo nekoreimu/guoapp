@@ -13,7 +13,6 @@ import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
-import '../downloads/download_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
@@ -21,7 +20,6 @@ import 'cast_page.dart';
 import 'custom_speed_slider.dart';
 import 'danmaku_overlay.dart';
 import 'detail_playback_route.dart';
-import '../widgets/follow_button.dart';
 import '../v3/v3_tokens.dart';
 import 'episode_grid.dart';
 import 'mini_player.dart';
@@ -424,22 +422,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     (_) => PlaybackSettings(session: _session, onFailure: _saveFailed),
   );
 
-  // 小窗选集与竖屏页同一张 EpisodeSheet（线路/多季/下载选集齐全），
-  // 不再只有全屏才有选集入口。
-  Future<void> _openEpisodes() => _sheet(
-    (_) => EpisodeSheet(
-      session: _session,
-      canDownload:
-          !_session.directPlayback &&
-          AppScope.of(context).repository.supportsDownloads &&
-          widget.store.canDownload,
-      onDownload: (indexes) => unawaited(
-        downloadEpisodes(context, widget.store, _session.detail, [
-          for (final index in indexes) _session.detail.episodes[index],
-        ]),
-      ),
-    ),
-  );
+  Future<void> _openEpisodes() =>
+      _sheet((_) => EpisodeSheet(session: _session));
 
   @override
   Widget build(BuildContext context) {
@@ -763,18 +747,8 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
               if (PlayerHomeButton.available(context))
                 const PlayerHomeButton(size: 44),
               const SizedBox(width: 4),
-              // 顶栏与竖屏/全屏同一套：剧名+集号、追剧、小窗、锁定。
+              // 顶栏与竖屏/全屏同一套：剧名+集号、评论、小窗、锁定。
               Expanded(child: _titleBlock()),
-              FollowIcon(
-                store: widget.store,
-                drama: session.detail.drama,
-                color: Colors.white,
-                activeColor: _v3
-                    ? V3.switchOn
-                    : Theme.of(context).colorScheme.primaryFixedDim,
-                size: 22,
-                extent: 44,
-              ),
               if (supportsEpisodeComments(session))
                 _icon(
                   Icons.chat_bubble_outline_rounded,
@@ -944,14 +918,6 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
                 const PlayerHomeButton(size: 44),
               const SizedBox(width: 4),
               Expanded(child: _titleBlock()),
-              FollowIcon(
-                store: widget.store,
-                drama: session.detail.drama,
-                color: Colors.white,
-                activeColor: Theme.of(context).colorScheme.primaryFixedDim,
-                size: 22,
-                extent: 44,
-              ),
               const SizedBox(width: 8),
               if (preferences.showNetworkSpeed) ...[
                 NetworkSpeedText(
@@ -1650,32 +1616,12 @@ class _LandscapePlayerPageState extends State<LandscapePlayerPage>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text(
-                  drama.title,
-                  style: const TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ),
-            Transform.translate(
-              offset: const Offset(8, 0),
-              child: FollowIcon(
-                store: widget.store,
-                drama: drama,
-                color: colors.onSurfaceVariant,
-                activeColor: _v3 ? V3.switchOn : colors.primary,
-                extent: 44,
-              ),
-            ),
-          ],
+        Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 6),
+          child: Text(
+            drama.title,
+            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+          ),
         ),
         Text(
           meta.join(' · '),

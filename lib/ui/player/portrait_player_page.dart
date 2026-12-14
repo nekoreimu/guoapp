@@ -12,11 +12,9 @@ import '../../models.dart';
 import '../../playback_preferences.dart';
 import '../../playback_session.dart';
 import '../app_scope.dart';
-import '../downloads/download_actions.dart';
 import '../theme/app_theme.dart';
 import '../theme/motion.dart';
 import '../widgets/contained_slider.dart';
-import '../widgets/follow_button.dart';
 import 'cast_page.dart';
 import 'danmaku_overlay.dart';
 import 'detail_playback_route.dart';
@@ -110,6 +108,7 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     _wake();
   }
 
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_changed);
@@ -465,21 +464,8 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
     ),
   );
 
-  Future<void> _openEpisodes() => _sheet(
-    (_) => EpisodeSheet(
-      session: _session,
-      // 换季在 EpisodeSheet 表头季胶囊内联切换，不二次弹窗。
-      canDownload:
-          !_session.directPlayback &&
-          AppScope.of(context).repository.supportsDownloads &&
-          widget.store.canDownload,
-      onDownload: (indexes) => unawaited(
-        downloadEpisodes(context, widget.store, _session.detail, [
-          for (final index in indexes) _session.detail.episodes[index],
-        ]),
-      ),
-    ),
-  );
+  Future<void> _openEpisodes() =>
+      _sheet((_) => EpisodeSheet(session: _session));
 
   void _saveFailed() {
     if (!mounted) return;
@@ -1278,14 +1264,6 @@ class _PortraitPlayerPageState extends State<PortraitPlayerPage>
             ],
           ),
         ),
-        FollowIcon(
-          store: widget.store,
-          drama: session.detail.drama,
-          color: Colors.white,
-          activeColor: _v3
-              ? V3.switchOn
-              : Theme.of(context).colorScheme.primaryFixedDim,
-        ),
         if (supportsEpisodeComments(session))
           PlayerControlIcon(
             icon: Icons.chat_bubble_outline_rounded,
@@ -1522,16 +1500,10 @@ class _Shade extends StatelessWidget {
 }
 
 class EpisodeSheet extends StatefulWidget {
-  const EpisodeSheet({
-    super.key,
-    required this.session,
-    required this.canDownload,
-    required this.onDownload,
-  });
+  const EpisodeSheet({super.key, required this.session, this.onDownload});
   final PlaybackSession session;
 
-  final bool canDownload;
-  final ValueChanged<List<int>> onDownload;
+  final ValueChanged<List<int>>? onDownload;
 
   @override
   State<EpisodeSheet> createState() => _EpisodeSheetState();
@@ -1595,14 +1567,14 @@ class _EpisodeSheetState extends State<EpisodeSheet> {
                           : () {
                               final indexes = _selected.toList()..sort();
                               Navigator.pop(context);
-                              widget.onDownload(indexes);
+                              widget.onDownload?.call(indexes);
                             },
                       child: Text(tr('下载')),
                     ),
                   ]
                 : [
                     Expanded(child: Text(tr('选集'), style: sheetTitle)),
-                    if (widget.canDownload)
+                    if (widget.onDownload != null)
                       IconButton(
                         onPressed: () => _select(true),
                         icon: const Icon(Icons.download_rounded),

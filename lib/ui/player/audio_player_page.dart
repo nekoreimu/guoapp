@@ -170,12 +170,13 @@ class _AudioPlayerPageState extends State<AudioPlayerPage>
     context,
     (_) => EpisodeSheet(
       session: _session,
-      canDownload: _canDownload,
-      onDownload: (indexes) => unawaited(
-        downloadEpisodes(context, widget.store, _session.detail, [
-          for (final index in indexes) _session.detail.episodes[index],
-        ]),
-      ),
+      onDownload: _canDownload
+          ? (indexes) => unawaited(
+              downloadEpisodes(context, widget.store, _session.detail, [
+                for (final index in indexes) _session.detail.episodes[index],
+              ]),
+            )
+          : null,
     ),
   );
 

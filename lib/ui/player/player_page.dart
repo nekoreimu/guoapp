@@ -11,20 +11,14 @@ import '../../picture_in_picture.dart';
 import '../../playback_session.dart';
 import '../../wide_window.dart';
 import '../app_scope.dart';
-import '../downloads/download_actions.dart';
 import '../widgets/focus_ring.dart';
-import '../widgets/follow_button.dart';
 import 'detail_playback_route.dart';
-import 'episode_grid.dart';
 import 'mini_player.dart';
 import 'playback_handle.dart';
 import 'playback_sheets.dart';
-import 'player_season_strip.dart';
 import 'player_surface.dart';
 import 'player_input.dart';
 import 'window_fullscreen.dart';
-
-const _panelWidth = 360.0;
 
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
@@ -53,9 +47,7 @@ class PlayerPage extends StatefulWidget {
 
 class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   final _focus = FocusNode(debugLabel: 'player');
-  final _surfaceKey = GlobalKey();
   final _hint = ValueNotifier('');
-  final _selected = <int>{};
   Timer? _hintTimer;
   late bool _wide = widget.store.playerWide;
   final _pip = PictureInPicture.instance;
@@ -70,10 +62,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     onFullscreen: () => unawaited(_toggleFullscreen()),
     onHint: _say,
   );
-  bool _selecting = false;
 
   PlaybackSession get _playback => widget.handle.session;
-  Drama get _drama => _playback.detail.drama;
   List<Episode> get _episodes => _playback.detail.episodes;
   bool get _touch => widget.padFullscreen != null;
   bool get _fullscreen => widget.padFullscreen?.value ?? _windowFullscreen;
@@ -84,7 +74,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _playback.aspectKnown &&
       _playback.aspectRatio >= 1;
   bool get _wideEffective => _wide && _wideAllowed;
-  bool get _filled => _fullscreen || _wideEffective && !_selecting;
   bool get _widePaused => !_desktopWindow || _fullscreen || _pip.window;
   ({double? aspect, bool mini}) get _wideInputs => (
     aspect: _wideAllowed
@@ -134,7 +123,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void> _syncWideWindow() async {
     if (_widePaused) return;
     final window = WideWindow.instance;
-    if (!_wideEffective || _selecting) return window.restore();
+    if (!_wideEffective) return window.restore();
     if (_wideSyncScheduled) return;
     _wideSyncScheduled = true;
     Future<void> pending;
@@ -144,7 +133,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       await WidgetsBinding.instance.endOfFrame;
     } while (mounted && !_widePaused && pending != window.settled);
     _wideSyncScheduled = false;
-    if (!mounted || _widePaused || !_wideEffective || _selecting) return;
+    if (!mounted || _widePaused || !_wideEffective) return;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     return window.sync(
       aspectRatio: _lastWideInputs.aspect!,
@@ -187,13 +176,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _playback.endBoost();
   }
 
-  bool get _canDownload =>
-      !_playback.directPlayback &&
-      AppScope.of(context).repository.supportsDownloads &&
-      widget.store.canDownload;
-
-  bool get _roomy => AppScope.playerRoomyOf(context);
-
   Future<void> _setFullScreen(bool value) => WideWindow.instance.transition(
     () => setWindowFullScreen(value, waitForTransition: true),
   );
@@ -228,41 +210,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       unawaited(Navigator.maybePop(context));
     } else if (_fullscreen) {
       unawaited(_toggleFullscreen());
-    } else if (_selecting) {
-      _endSelection();
     } else if (_wideEffective) {
       _toggleWide();
     } else {
       unawaited(Navigator.maybePop(context));
     }
-  }
-
-  void _startSelection() {
-    setState(() {
-      _selecting = true;
-      _selected.clear();
-    });
-    unawaited(_syncWideWindow());
-    _focus.requestFocus();
-  }
-
-  void _endSelection() {
-    setState(() {
-      _selecting = false;
-      _selected.clear();
-    });
-    unawaited(_syncWideWindow());
-    _focus.requestFocus();
-  }
-
-  void _download() {
-    final episodes = [
-      for (final index in _selected.toList()..sort()) _episodes[index],
-    ];
-    _endSelection();
-    unawaited(
-      downloadEpisodes(context, widget.store, _playback.detail, episodes),
-    );
   }
 
   void _say(String text) {
@@ -368,211 +320,39 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final dark = playerTheme(context);
-    // 普通选集用播放器浮层，只有下载多选才占用视频右侧空间。
-    final panel = _roomy && _selecting;
-    final surface = Theme(
-      data: dark,
-      child: ClipRRect(
-        key: _surfaceKey,
-        borderRadius: BorderRadius.circular(_filled ? 0 : 16),
-        child: ColoredBox(
-          color: Colors.black,
-          child: PlayerSurface(
-            handle: widget.handle,
-            hint: _hint,
-            touch: _touch,
-            fullscreen: _fullscreen,
-            wide: _wideEffective && !_selecting,
-            showDetailsBack:
-                !_selecting && DetailPlaybackRoute.available(context),
-            onFullscreen: () => unawaited(_toggleFullscreen()),
-            onWide: _wideAllowed ? _toggleWide : null,
-            onWheel: (event) => _inputs.wheel(event, context),
-            onPointerDown: (event) => _inputs.pointerDown(event, context),
-            onMiniWindow: widget.onMiniWindow,
-            videoVisible: widget.videoVisible,
-            episodesButton: _filled || !panel,
-            onSurface: _focus.requestFocus,
-            onSay: _say,
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_playback.locked && !_fullscreen && !_wideEffective,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _back();
+    },
+    child: Focus(
+      focusNode: _focus,
+      autofocus: true,
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        body: SafeArea(
+          child: Theme(
+            data: playerTheme(context),
+            child: PlayerSurface(
+              handle: widget.handle,
+              hint: _hint,
+              touch: _touch,
+              fullscreen: _fullscreen,
+              wide: _wideEffective,
+              showDetailsBack: DetailPlaybackRoute.available(context),
+              onBack: _back,
+              onFullscreen: () => unawaited(_toggleFullscreen()),
+              onWide: _wideAllowed ? _toggleWide : null,
+              onWheel: (event) => _inputs.wheel(event, context),
+              onPointerDown: (event) => _inputs.pointerDown(event, context),
+              onMiniWindow: widget.onMiniWindow,
+              videoVisible: widget.videoVisible,
+              onSurface: _focus.requestFocus,
+              onSay: _say,
+            ),
           ),
         ),
       ),
-    );
-    return PopScope(
-      canPop:
-          !_playback.locked && !_fullscreen && !_selecting && !_wideEffective,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _back();
-      },
-      child: Focus(
-        focusNode: _focus,
-        autofocus: true,
-        child: Scaffold(
-          backgroundColor: _filled ? Colors.black : theme.colorScheme.surface,
-          body: _filled
-              ? SafeArea(child: surface)
-              : SafeArea(
-                  child: ListenableBuilder(
-                    listenable: _playback,
-                    builder: (context, _) => Column(
-                      children: [
-                        _header(),
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Expanded(child: surface),
-                                if (panel) ...[
-                                  const SizedBox(width: 16),
-                                  SizedBox(width: _panelWidth, child: _panel()),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-        ),
-      ),
-    );
-  }
-
-  Widget _header() {
-    final colors = Theme.of(context).colorScheme;
-    return SizedBox(
-      height: 64,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 16, 0),
-        child: Row(
-          spacing: 8,
-          children: [
-            if (_selecting || !DetailPlaybackRoute.available(context))
-              IconButton(
-                onPressed: _back,
-                icon: const Icon(Icons.arrow_back_rounded),
-                style: IconButton.styleFrom(fixedSize: const Size.square(44)),
-              ),
-            Expanded(
-              child: Text(
-                '${_drama.title} · ${_playback.episode.label}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            if (_selecting) ...[
-              Text(
-                tr('已选 {0} 集', [_selected.length]),
-                style: TextStyle(fontSize: 14, color: colors.onSurfaceVariant),
-              ),
-              TextButton(onPressed: _endSelection, child: Text(tr('取消'))),
-              TextButton(
-                onPressed: () => setState(() {
-                  _selected.length == _episodes.length
-                      ? _selected.clear()
-                      : _selected.addAll(
-                          List.generate(_episodes.length, (index) => index),
-                        );
-                }),
-                child: Text(
-                  _selected.length == _episodes.length ? tr('取消全选') : tr('全选'),
-                ),
-              ),
-              FilledButton.icon(
-                onPressed: _selected.isEmpty ? null : _download,
-                icon: const Icon(Icons.download_rounded, size: 18),
-                label: Text(tr('下载')),
-              ),
-            ] else ...[
-              FollowPill(
-                store: widget.store,
-                drama: _drama,
-                radius: 10,
-                onToggled: _focus.requestFocus,
-              ),
-              Semantics(
-                label: tr('下载选集'),
-                button: true,
-                excludeSemantics: true,
-                child: IconButton(
-                  onPressed: _canDownload && _roomy ? _startSelection : null,
-                  icon: const Icon(Icons.download_rounded),
-                  style: IconButton.styleFrom(fixedSize: const Size.square(44)),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _panel() {
-    final colors = Theme.of(context).colorScheme;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: ColoredBox(
-        color: colors.surfaceContainerLow,
-        child: _episodeList(),
-      ),
-    );
-  }
-
-  Widget _episodeList() => EpisodeGrid(
-    // directPlay 跳过详情页后，宽屏侧栏也要有全季入口，
-    // 不能只有手机竖/横屏能换季。
-    header:
-        _playback.detail.playLines.length > 1 ||
-            _playback.detail.seasons.length > 1
-        ? Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: 8,
-              children: [
-                if (_playback.detail.seasons.length > 1)
-                  PlayerSeasonStrip(
-                    session: _playback,
-                    onLight: true,
-                    onFailure: _say,
-                  ),
-                if (_playback.detail.playLines.length > 1)
-                  Wrap(
-                    spacing: 9,
-                    runSpacing: 9,
-                    children: [
-                      for (final line in _playback.detail.playLines)
-                        ChoiceChip(
-                          label: Text(line.name),
-                          selected: line.id == _playback.detail.lineId,
-                          showCheckmark: false,
-                          shape: const StadiumBorder(),
-                          onSelected: (_) => _playback.switchLine(line.id),
-                        ),
-                    ],
-                  ),
-              ],
-            ),
-          )
-        : null,
-    episodes: _episodes,
-    current: _playback.index,
-    selecting: _selecting,
-    selected: _selected,
-    onSelectionChanged: () => setState(() {}),
-    onPick: (index) {
-      if (index != _playback.index) unawaited(_playback.play(index));
-      _focus.requestFocus();
-    },
+    ),
   );
 }

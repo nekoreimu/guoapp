@@ -8,6 +8,7 @@ import 'package:duanju_app/ui/player/episode_grid.dart';
 import 'package:duanju_app/ui/player/playback_handle.dart';
 import 'package:duanju_app/ui/player/player_surface.dart';
 import 'package:duanju_app/ui/player/portrait_player_page.dart';
+import 'package:duanju_app/ui/widgets/follow_button.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -97,12 +98,19 @@ Future<BackgroundPlaybackController> _play(
   return background;
 }
 
+void _expectPlaybackOnly() {
+  expect(find.byType(FollowPill), findsNothing);
+  expect(find.byType(FollowIcon), findsNothing);
+  expect(find.byIcon(Icons.download_rounded), findsNothing);
+  expect(find.byTooltip('下载选集'), findsNothing);
+}
+
 void main() {
   setUpAll(installSourceFixture);
   final back = find.byTooltip('返回详情页');
 
   testWidgets(
-    'after download selection the arrow fades and wakes with controls',
+    'portrait episode picker only switches episodes and restores controls',
     (tester) async {
       final background = await _play(tester);
       final session = tester
@@ -110,13 +118,14 @@ void main() {
           .handle
           .session;
       expect(find.byType(PortraitPlayerPage), findsOneWidget);
+      _expectPlaybackOnly();
       await tester.tap(find.text('选集').first);
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('下载选集'));
-      await tester.pump(const Duration(seconds: 4));
-      expect(back, findsNothing);
-      await tester.tap(find.text('取消'));
-      await tester.pumpAndSettle();
+      _expectPlaybackOnly();
+      expect(
+        tester.widget<EpisodeGrid>(find.byType(EpisodeGrid)).selecting,
+        isFalse,
+      );
       await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
       expect(back.hitTestable(), findsOneWidget);
@@ -136,6 +145,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(DetailPage), findsOneWidget);
       expect(find.textContaining('播放'), findsWidgets);
+      expect(find.byIcon(Icons.download_rounded), findsWidgets);
+      expect(find.textContaining('追剧'), findsWidgets);
       expect(background.session, same(session));
       background.stop();
     },
@@ -145,6 +156,7 @@ void main() {
     'fullscreen arrow goes directly to details even with direct play on',
     (tester) async {
       final background = await _play(tester, landscape: true);
+      _expectPlaybackOnly();
       expect(find.byType(EpisodeGrid), findsNothing);
       expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
       await tester.pump(const Duration(seconds: 4));
@@ -178,17 +190,40 @@ void main() {
     background.stop();
   });
 
+  testWidgets('picking another episode starts it and closes the picker', (
+    tester,
+  ) async {
+    final background = await _play(tester);
+    final session = tester
+        .widget<PortraitPlayerPage>(find.byType(PortraitPlayerPage))
+        .handle
+        .session;
+    await tester.tap(find.text('选集').first);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(of: find.byType(EpisodeGrid), matching: find.text('2')),
+    );
+    await tester.pumpAndSettle();
+    expect(session.index, 1);
+    expect(find.byType(EpisodeGrid), findsNothing);
+    _expectPlaybackOnly();
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(find.byType(DetailPage), findsOneWidget);
+    background.stop();
+  });
+
   for (final form in [FormFactor.window, FormFactor.pad]) {
-    testWidgets('landscape only shows download selection on request ($form)', (
+    testWidgets('landscape uses the whole window for playback ($form)', (
       tester,
     ) async {
       final background = await _play(tester, landscape: true, form: form);
       final grid = find.byType(EpisodeGrid);
       final surface = find.byType(PlayerSurface);
       final width = tester.getSize(surface).width;
-      expect(AppScope.playerRoomyOf(tester.element(surface)), isTrue);
+      _expectPlaybackOnly();
       expect(grid, findsNothing);
-      expect(width, greaterThan(900));
+      expect(tester.getSize(surface), const Size(960, 450));
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
       addTearDown(mouse.removePointer);
@@ -197,11 +232,9 @@ void main() {
       await tester.tap(find.byIcon(Icons.grid_view_rounded));
       await tester.pumpAndSettle();
       expect(tester.widget<EpisodeGrid>(grid).selecting, isFalse);
-      await tester.tap(find.byIcon(Icons.download_rounded));
-      await tester.pumpAndSettle();
-      expect(tester.widget<EpisodeGrid>(grid).selecting, isTrue);
-      expect(tester.getSize(surface).width, lessThan(width));
-      await tester.tap(find.text('取消'));
+      _expectPlaybackOnly();
+      expect(tester.getSize(surface).width, width);
+      await tester.tap(find.byTooltip('关闭'));
       await tester.pumpAndSettle();
       expect(grid, findsNothing);
       expect(tester.getSize(surface).width, width);

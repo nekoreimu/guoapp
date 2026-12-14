@@ -19,7 +19,6 @@ enum _Breakpoint {
   formFactor,
   roomy,
   wideSearch,
-  playerRoomy,
   sidebarRoomy,
   ultraWide,
 }
@@ -42,7 +41,6 @@ class WindowBreakpoints extends StatelessWidget {
       formFactor: _autoFormFactor(size),
       roomy: size.width >= 840,
       wideSearch: size.width >= 900,
-      playerRoomy: size.width - 32 >= 840,
       // 侧栏展开另需高度够（横屏矮屏收窄）；V3 窗口超宽才展开带字侧栏。
       sidebarRoomy: size.width >= 840 && size.height >= 540,
       ultraWide: size.width >= 1560,
@@ -56,7 +54,6 @@ class _WindowBreakpointsModel extends InheritedModel<_Breakpoint> {
     required this.formFactor,
     required this.roomy,
     required this.wideSearch,
-    required this.playerRoomy,
     required this.sidebarRoomy,
     required this.ultraWide,
     required super.child,
@@ -65,7 +62,6 @@ class _WindowBreakpointsModel extends InheritedModel<_Breakpoint> {
   final FormFactor formFactor;
   final bool roomy;
   final bool wideSearch;
-  final bool playerRoomy;
   final bool sidebarRoomy;
   final bool ultraWide;
 
@@ -82,7 +78,6 @@ class _WindowBreakpointsModel extends InheritedModel<_Breakpoint> {
       formFactor != oldWidget.formFactor ||
       roomy != oldWidget.roomy ||
       wideSearch != oldWidget.wideSearch ||
-      playerRoomy != oldWidget.playerRoomy ||
       sidebarRoomy != oldWidget.sidebarRoomy ||
       ultraWide != oldWidget.ultraWide;
 
@@ -96,7 +91,6 @@ class _WindowBreakpointsModel extends InheritedModel<_Breakpoint> {
         _Breakpoint.formFactor => formFactor != oldWidget.formFactor,
         _Breakpoint.roomy => roomy != oldWidget.roomy,
         _Breakpoint.wideSearch => wideSearch != oldWidget.wideSearch,
-        _Breakpoint.playerRoomy => playerRoomy != oldWidget.playerRoomy,
         _Breakpoint.sidebarRoomy => sidebarRoomy != oldWidget.sidebarRoomy,
         _Breakpoint.ultraWide => ultraWide != oldWidget.ultraWide,
       };
@@ -161,13 +155,6 @@ class AppScope extends InheritedWidget {
         _Breakpoint.ultraWide,
       )?.ultraWide ??
       MediaQuery.sizeOf(context).width >= 1560;
-
-  static bool playerRoomyOf(BuildContext context) =>
-      _WindowBreakpointsModel.maybeOf(
-        context,
-        _Breakpoint.playerRoomy,
-      )?.playerRoomy ??
-      MediaQuery.sizeOf(context).width - 32 >= 840;
 
   @override
   bool updateShouldNotify(AppScope oldWidget) =>

@@ -57,7 +57,7 @@ class PlayerSurface extends StatefulWidget {
     this.onWheel,
     this.onPointerDown,
     this.onMiniWindow,
-    this.episodesButton = true,
+    required this.onBack,
     required this.onSurface,
     required this.onSay,
     this.videoVisible = true,
@@ -73,9 +73,7 @@ class PlayerSurface extends StatefulWidget {
   final bool Function(PointerSignalEvent)? onWheel;
   final bool Function(PointerDownEvent)? onPointerDown;
   final VoidCallback? onMiniWindow;
-
-  /// 外层已有常驻选集侧栏时关掉工具栏选集键，避免同屏两个选集入口。
-  final bool episodesButton;
+  final VoidCallback onBack;
   final VoidCallback onSurface;
   final ValueChanged<String> onSay;
   final bool videoVisible;
@@ -128,17 +126,6 @@ class _PlayerSurfaceState extends State<PlayerSurface>
     WidgetsBinding.instance.addObserver(this);
     _session.addListener(_bind);
     _bind();
-  }
-
-  @override
-  void didUpdateWidget(PlayerSurface oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // 进入下载多选时收起普通选集，避免两个面板重叠。
-    if (oldWidget.episodesButton && !widget.episodesButton && _episodesOpen) {
-      _episodesOpen = false;
-      _visible = true;
-      _scheduleHide();
-    }
   }
 
   void _bind() {
@@ -241,7 +228,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
   }
 
   void _movePointer() {
-    if (widget.showDetailsBack) _show();
+    _show();
     if (!_pointer) setState(() => _pointer = true);
     _pointerTimer?.cancel();
     _pointerTimer = Timer(const Duration(seconds: 1), () {
@@ -866,7 +853,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
                 _toolbar(context, constraints.maxWidth, visible),
           ),
         ),
-        if (widget.fullscreen) ...[
+        if (!_episodesOpen) ...[
           const IgnorePointer(
             child: Align(
               alignment: Alignment.topCenter,
@@ -897,8 +884,8 @@ class _PlayerSurfaceState extends State<PlayerSurface>
                 else
                   _icon(
                     Icons.arrow_back_rounded,
-                    tr('退出全屏'),
-                    widget.onFullscreen,
+                    widget.fullscreen ? tr('退出全屏') : tr('返回'),
+                    widget.fullscreen ? widget.onFullscreen : widget.onBack,
                   ),
                 const SizedBox(width: 4),
                 Expanded(
@@ -934,7 +921,8 @@ class _PlayerSurfaceState extends State<PlayerSurface>
                     ],
                   ),
                 ),
-                if (_session.preferences.showNetworkSpeed) ...[
+                if (widget.fullscreen &&
+                    _session.preferences.showNetworkSpeed) ...[
                   NetworkSpeedText(
                     session: _session,
                     active: visible,
@@ -942,7 +930,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
                   ),
                   const SizedBox(width: 12),
                 ],
-                if (_session.preferences.showClock)
+                if (widget.fullscreen && _session.preferences.showClock)
                   ClockText(style: _statusStyle, active: visible),
               ],
             ),
@@ -1103,7 +1091,7 @@ class _PlayerSurfaceState extends State<PlayerSurface>
       return true;
     }
 
-    final showEpisodes = widget.episodesButton && fits(_iconSlot);
+    final showEpisodes = fits(_iconSlot);
     // 宽屏已开启时退出钮必须优先占位：窄窗下原先排在可选钮后面
     // 被挤掉，只剩右键/返回能退，用户以为卡在宽屏。触屏被右键
     // 带进宽屏时同理要给退出钮。
