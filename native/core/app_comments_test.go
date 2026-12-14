@@ -62,10 +62,10 @@ func TestHongguoComments(t *testing.T) {
 	chapter := Chapter{ID: "hongguo:11:22", Source: "hongguo", VideoURL: "hongguo-cenc://22"}
 	const cursor = `{"session_id":"abc","offset":10}`
 	for _, tc := range []struct {
-		scope, group, source, channel, score string
-		kind                                 int
+		scope, group, source, replySource, channel, score string
+		kind                                              int
 	}{
-		{"series", "11", "1", "34", "9.5", 2}, {"episode", "22", "4", "18", "", 4},
+		{"series", "11", "1", "501", "34", "9.5", 2}, {"episode", "22", "4", "504", "18", "", 4},
 	} {
 		h.body = fmt.Sprintf(`{"code":0,"data":{"common_list_info":{"total":17,"has_more":true,"cursor":%q},"data_list":[
  {"comment":{"comment_id":"a","common":{"status":1,"group_id":%q,"content":{"text":"hello"},"user_info":{"base_info":{"user_name":"name"}}},"expand":{"book_id":"11","score":"9.5"},"stat":{"digg_count":3}}},
@@ -91,6 +91,37 @@ func TestHongguoComments(t *testing.T) {
 		next, err := provider.Comments(ctx, "11", tc.scope, chapter, cursor)
 		if err != nil || next.Cursor != "" {
 			t.Fatalf("repeated cursor: %+v %v", next, err)
+		}
+		h.body = fmt.Sprintf(`{"code":0,"data":{"comment":{"comment_id":"a","common":{"group_id":%q},"expand":{"book_id":"11"}},
+ "comment_list_info":{"total":12,"has_more":true,"cursor":"10"},"reply_list":[
+ {"reply_id":"x","Common":{"content":{"text":"one"},"user_info":{"base_info":{"user_name":"Alice"}}},"stat":{"digg_count":4}},
+ {"reply_id":"y","common":{"content":{"text":"two"}},"reply_to_reply_id":"x","reply_to_user_info":{"base_info":{"user_name":"Alice"}}},
+ {"reply_id":"x","common":{"content":{"text":"duplicate"}}}
+ ]}}`, tc.group)
+		replies, err := provider.Replies(ctx, "11", tc.scope, chapter, "a", "")
+		if err != nil || replies.Total != 12 || replies.Cursor != "10" || len(replies.Items) != 2 || replies.Items[0].Author != "Alice" || replies.Items[0].Likes != 4 || replies.Items[1].ReplyTo != "Alice" || replies.Items[1].Text != "two" {
+			t.Fatalf("%s replies: %+v %v", tc.scope, replies, err)
+		}
+		req = h.requests[len(h.requests)-1]
+		body = nil
+		if err := json.Unmarshal(req.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		params := body["business_param"].(map[string]any)
+		_, hasCursor := body["cursor"]
+		if req.Method != "POST" || !strings.Contains(req.URL, "/reply/list/a/v1/") || req.Header["Comment-Source"] != tc.replySource || req.Header["Server-Channel"] != tc.channel || body["comment_id"] != "a" || body["group_id"] != tc.group || body["comment_type"] != float64(tc.kind) || params["book_id"] != "11" || params["need_count"] != (tc.scope == "series") || hasCursor != (tc.scope == "episode") {
+			t.Fatalf("bad reply request: %v", body)
+		}
+		next, err = provider.Replies(ctx, "11", tc.scope, chapter, "a", replies.Cursor)
+		if err != nil || next.Cursor != "" || !strings.Contains(string(h.requests[len(h.requests)-1].Body), `"cursor":"10"`) {
+			t.Fatalf("repeated reply cursor: %+v %v", next, err)
+		}
+		if _, err := provider.Replies(ctx, "11", tc.scope, chapter, "b", ""); err == nil {
+			t.Fatal("accepted replies from a different comment")
+		}
+		count := len(h.requests)
+		if _, err := provider.Replies(ctx, "11", tc.scope, chapter, "a", cursor); err == nil || count != len(h.requests) {
+			t.Fatal("accepted a top-level cursor for replies")
 		}
 	}
 	h.body = `{"code":0,"data":{"data_list":[],"extra":{"next_query_danmaku_list_time":1000}}}`

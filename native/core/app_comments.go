@@ -8,6 +8,7 @@ import (
 type CommentItem struct {
 	ID        string `json:"id"`
 	Author    string `json:"author"`
+	ReplyTo   string `json:"replyTo,omitempty"`
 	Text      string `json:"text"`
 	Score     string `json:"score"`
 	Likes     int64  `json:"likes"`
@@ -23,6 +24,7 @@ type CommentPage struct {
 
 type CommentProvider interface {
 	Comments(ctx context.Context, seriesID, scope string, chapter Chapter, cursor string) (CommentPage, error)
+	Replies(ctx context.Context, seriesID, scope string, chapter Chapter, commentID, cursor string) (CommentPage, error)
 }
 
 func (p *jsProvider) Comments(ctx context.Context, seriesID, scope string, chapter Chapter, cursor string) (CommentPage, error) {
@@ -31,9 +33,15 @@ func (p *jsProvider) Comments(ctx context.Context, seriesID, scope string, chapt
 	return page, err
 }
 
+func (p *jsProvider) Replies(ctx context.Context, seriesID, scope string, chapter Chapter, commentID, cursor string) (CommentPage, error) {
+	var page CommentPage
+	err := p.call(ctx, "replies", &page, seriesID, scope, chapter, commentID, cursor)
+	return page, err
+}
+
 func (engine *nativeEngine) nativeComments(ctx context.Context, input nativeInput) (any, error) {
 	source, seriesID, valid := SplitProviderDramaID(input.Drama.ID)
-	if !valid || len(input.Cursor) > 8192 {
+	if !valid || len(input.Cursor) > 8192 || len(input.CommentID) > 120 {
 		return nil, errors.New("评论请求参数无效")
 	}
 	switch input.Command {
@@ -53,6 +61,9 @@ func (engine *nativeEngine) nativeComments(ctx context.Context, input nativeInpu
 	provider, ok := providerAs[CommentProvider](p)
 	if !ok {
 		return nil, errors.New("当前片源没有提供评论数据")
+	}
+	if input.CommentID != "" {
+		return provider.Replies(ctx, seriesID, input.Command, input.Chapter, input.CommentID, input.Cursor)
 	}
 	return provider.Comments(ctx, seriesID, input.Command, input.Chapter, input.Cursor)
 }

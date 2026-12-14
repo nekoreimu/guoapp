@@ -268,6 +268,7 @@ abstract class AppRepository {
   Future<CommentPage> comments(
     Drama drama, {
     Episode? episode,
+    String commentId = '',
     String cursor = '',
   }) async => throw AppFailure(tr('当前片源没有提供评论数据'));
 
@@ -2014,12 +2015,24 @@ class NativeRepository extends AppRepository {
   Future<CommentPage> comments(
     Drama drama, {
     Episode? episode,
+    String commentId = '',
     String cursor = '',
   }) async {
     final scope = episode == null ? 'series' : 'episode';
-    final data = await _read('comments:$scope', {
+    // Native reads cancel previous work in the same session. Reuse a free
+    // slot so simultaneous threads don't cancel each other or the main list.
+    var session = 'comments:$scope';
+    if (commentId.isNotEmpty) {
+      var slot = 0;
+      do {
+        session = 'comments:$scope:replies:$slot';
+        slot++;
+      } while (_activeReads.containsKey(session));
+    }
+    final data = await _read(session, {
       'action': 'comments',
       'command': scope,
+      if (commentId.isNotEmpty) 'commentId': commentId,
       'drama': drama.toJson(),
       if (episode != null) 'chapter': episode.raw,
       'cursor': cursor,

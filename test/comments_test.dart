@@ -14,11 +14,16 @@ Episode episode(int n) => Episode({
   'source': 'hongguo',
   'videoUrl': 'hongguo-cenc://$n',
 }, n);
-Map<String, dynamic> response(List<String> ids, {String cursor = ''}) => {
+Map<String, dynamic> response(
+  List<String> ids, {
+  String cursor = '',
+  Map<String, int> replies = const {},
+}) => {
   'ok': true,
   'data': {
     'items': [
-      for (final id in ids) {'id': id, 'text': id, 'score': '9.5'},
+      for (final id in ids)
+        {'id': id, 'text': id, 'score': '9.5', 'replies': replies[id] ?? 0},
     ],
     'cursor': cursor,
   },
@@ -43,6 +48,102 @@ void main() {
     () => SourceSite.install(const [
       SourceSite('hongguo', '红果', '', comments: true),
     ]),
+  );
+  testWidgets(
+    'review replies load on demand, retry, deduplicate and stay cached',
+    (tester) async {
+      final calls = <Map>[];
+      final repo = NativeRepository(
+        nativeRequest: (body) async {
+          calls.add(jsonDecode(body) as Map);
+          return switch (calls.length) {
+            1 => response(['review', 'no replies'], replies: {'review': 2}),
+            2 => {
+              'ok': true,
+              'data': {
+                'items': [
+                  {'id': 'a', 'author': '小明', 'text': '好看', 'replyTo': '小红'},
+                ],
+                'cursor': '10',
+              },
+            },
+            3 => {'ok': false, 'error': 'offline'},
+            _ => response(['a', 'second']),
+          };
+        },
+      );
+      await tester.pumpWidget(sheet(repo));
+      await tester.pumpAndSettle();
+      expect(calls.single.containsKey('commentId'), isFalse);
+      expect(find.byIcon(Icons.expand_more), findsOneWidget);
+      await tester.tap(find.text('展开 2 条回复'));
+      await tester.pumpAndSettle();
+      expect(calls.last['command'], 'series');
+      expect(calls.last['commentId'], 'review');
+      expect(calls.last['session'], isNot(calls.first['session']));
+      expect(find.text('小明 回复 小红'), findsOneWidget);
+      expect(find.text('好看'), findsOneWidget);
+      await tester.ensureVisible(find.text('查看更多回复'));
+      await tester.tap(find.text('查看更多回复'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byIcon(Icons.refresh));
+      await tester.tap(find.byIcon(Icons.refresh));
+      await tester.pumpAndSettle();
+      expect(calls.map((c) => c['cursor']), ['', '', '10', '10']);
+      expect(find.text('a'), findsNothing);
+      expect(find.text('second'), findsOneWidget);
+      expect(find.text('查看更多回复'), findsNothing);
+      await tester.ensureVisible(find.text('收起回复'));
+      await tester.tap(find.text('收起回复'));
+      await tester.pumpAndSettle();
+      expect(find.text('好看'), findsNothing);
+      await tester.tap(find.text('展开 2 条回复'));
+      await tester.pumpAndSettle();
+      expect(find.text('second'), findsOneWidget);
+      expect(calls, hasLength(4));
+    },
+  );
+  testWidgets(
+    'episode threads are independent and discard late replies on switch',
+    (tester) async {
+      final calls = <Map>[];
+      final pending = Completer<Map<String, dynamic>>();
+      final repo = NativeRepository(
+        nativeRequest: (body) async {
+          final request = jsonDecode(body) as Map;
+          calls.add(request);
+          if (request['commentId'] == 'first') return pending.future;
+          if (request['commentId'] == 'other') return response([]);
+          return response(
+            ['first', 'other'],
+            replies: {'first': 1, 'other': 2},
+          );
+        },
+      );
+      await tester.pumpWidget(sheet(repo, episode(1)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('展开 1 条回复'));
+      await tester.pump();
+      expect(calls.last['command'], 'episode');
+      expect(calls.last['chapter']['id'], 'hongguo:11:1');
+      await tester.ensureVisible(find.text('展开 2 条回复'));
+      await tester.tap(find.text('展开 2 条回复'));
+      await tester.pump();
+      await tester.pump();
+      expect(calls.map((c) => c['session']).toSet(), hasLength(3));
+      expect(find.text('暂无回复'), findsOneWidget);
+      await tester.tap(find.text('收起回复').first);
+      await tester.pumpAndSettle();
+      expect(find.text('展开 1 条回复'), findsOneWidget);
+      await tester.pumpWidget(sheet(repo, episode(2)));
+      await tester.pumpAndSettle();
+      pending.complete(response(['stale']));
+      await tester.pumpAndSettle();
+      expect(find.text('stale'), findsNothing);
+      expect(find.text('收起回复'), findsNothing);
+      expect(find.text('暂无回复'), findsNothing);
+      expect(calls, hasLength(4));
+    },
   );
   testWidgets('short review pages auto-fill and deduplicate', (tester) async {
     final calls = <Map>[];

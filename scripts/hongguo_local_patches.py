@@ -148,16 +148,16 @@ def _apply_account(code: str) -> str:
 
 def _apply_comments(code: str) -> str:
     patch = Path(__file__).with_name("hongguo_comments_patch.js").read_text(encoding="utf-8").rstrip()
-    if patch in code and "  comments,\n  danmakuIds," in code:
+    if patch in code and "  comments,\n  replies,\n  danmakuIds," in code:
         return code
-    if "function comments(" in code or "function commentOffset(" in code:
+    if "function comments(" in code or "function commentOffset(" in code or "function replies(" in code:
         raise SystemExit("上游已有评论实现，请检查本地评论补丁")
     anchor = "function danmaku(seriesId, videoId, start, duration) {"
     for old, new in [
         ('headers["Comment-Source"] = "601";', 'headers["Comment-Source"] = String(payload.comment_source);'),
         ('headers["Server-Channel"] = "1000";', 'headers["Server-Channel"] = String(payload.server_channel);'),
         (anchor, patch + "\n\n" + anchor),
-        ("  danmakuIds,\n", "  comments,\n  danmakuIds,\n"),
+        ("  danmakuIds,\n", "  comments,\n  replies,\n  danmakuIds,\n"),
     ]:
         if code.count(old) != 1:
             raise SystemExit("评论补丁锚点不匹配，请检查上游改动：" + old.strip())

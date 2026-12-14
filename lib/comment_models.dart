@@ -4,13 +4,14 @@ class DramaComment {
   DramaComment.fromJson(Map json)
     : id = json['id'] as String? ?? '',
       author = json['author'] as String? ?? '',
+      replyTo = json['replyTo'] as String? ?? '',
       text = json['text'] as String? ?? '',
       score = json['score'] as String? ?? '',
       likes = intValue(json['likes']),
       replies = intValue(json['replies']),
       timestamp = intValue(json['timestamp']);
 
-  final String id, author, text, score;
+  final String id, author, replyTo, text, score;
   final int likes, replies, timestamp;
 }
 

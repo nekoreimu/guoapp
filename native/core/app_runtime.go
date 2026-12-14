@@ -101,6 +101,7 @@ type nativeInput struct {
 	Quality         int                     `json:"quality"`
 	Session         string                  `json:"session"`
 	Cursor          string                  `json:"cursor"`
+	CommentID       string                  `json:"commentId"`
 	Sequence        int64                   `json:"sequence"`
 	Force           bool                    `json:"force"`
 	Bundled         bool                    `json:"bundled"`

@@ -70,7 +70,17 @@ class CommentList extends StatefulWidget {
   State<CommentList> createState() => _CommentListState();
 }
 
+class _Replies {
+  final items = <DramaComment>[];
+  final seen = <String>{};
+  String cursor = '';
+  bool expanded = true;
+  bool busy = false;
+  bool failed = false;
+}
+
 class _CommentListState extends State<CommentList> {
+  final _threads = <String, _Replies>{};
   final _items = <DramaComment>[];
   final _seen = <String>{};
   final _scroll = ScrollController();
@@ -96,6 +106,7 @@ class _CommentListState extends State<CommentList> {
       return;
     }
     _generation++;
+    _threads.clear();
     _items.clear();
     _seen.clear();
     _cursor = '';
@@ -110,6 +121,51 @@ class _CommentListState extends State<CommentList> {
   void dispose() {
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _toggleReplies(String id) {
+    final thread = _threads[id];
+    if (thread != null) {
+      setState(() => thread.expanded = !thread.expanded);
+      return;
+    }
+    _loadReplies(id);
+  }
+
+  Future<void> _loadReplies(String id) async {
+    final thread = _threads.putIfAbsent(id, _Replies.new);
+    if (thread.busy) return;
+    setState(() {
+      thread.busy = true;
+      thread.failed = false;
+    });
+    try {
+      final page = await widget.repository.comments(
+        widget.drama,
+        episode: widget.episode,
+        commentId: id,
+        cursor: thread.cursor,
+      );
+      if (!mounted || _threads[id] != thread) return;
+      setState(() {
+        thread.busy = false;
+        thread.items.addAll(
+          page.items.where(
+            (item) =>
+                item.id.isNotEmpty &&
+                item.text.isNotEmpty &&
+                thread.seen.add(item.id),
+          ),
+        );
+        thread.cursor = page.cursor == thread.cursor ? '' : page.cursor;
+      });
+    } catch (_) {
+      if (!mounted || _threads[id] != thread) return;
+      setState(() {
+        thread.busy = false;
+        thread.failed = true;
+      });
+    }
   }
 
   Future<void> _load() async {
@@ -160,13 +216,29 @@ class _CommentListState extends State<CommentList> {
     final title = episode == null
         ? tr('剧评')
         : '${episode.label} · ${tr('本集评论')}';
+    // Keep replies in the same lazy list, including on narrow player sheets.
+    final rows = <({DramaComment parent, DramaComment? reply, bool footer})>[];
+    for (final item in _items) {
+      rows.add((parent: item, reply: null, footer: false));
+      final thread = _threads[item.id];
+      if (thread == null || !thread.expanded) continue;
+      for (final reply in thread.items) {
+        rows.add((parent: item, reply: reply, footer: false));
+      }
+      if (thread.busy ||
+          thread.failed ||
+          thread.cursor.isNotEmpty ||
+          thread.items.isEmpty) {
+        rows.add((parent: item, reply: null, footer: true));
+      }
+    }
     return Focus(
       autofocus: true,
       onKeyEvent: _scrollWithRemote,
       child: ListView.builder(
         controller: _scroll,
         padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
-        itemCount: _items.length + 2,
+        itemCount: rows.length + 2,
         itemBuilder: (context, i) {
           if (i == 0) {
             return Column(
@@ -193,8 +265,25 @@ class _CommentListState extends State<CommentList> {
               ],
             );
           }
-          if (i <= _items.length) {
-            return _CommentRow(_items[i - 1], showScore: episode == null);
+          if (i <= rows.length) {
+            final row = rows[i - 1];
+            final parent = row.parent;
+            if (row.footer || row.reply != null) {
+              return Padding(
+                padding: const EdgeInsets.only(left: 20),
+                child: row.footer
+                    ? _replyFooter(parent.id)
+                    : _CommentRow(row.reply!, showScore: false),
+              );
+            }
+            return _CommentRow(
+              parent,
+              showScore: episode == null,
+              expanded: _threads[parent.id]?.expanded ?? false,
+              toggle: parent.replies > 0
+                  ? () => _toggleReplies(parent.id)
+                  : null,
+            );
           }
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 16),
@@ -223,6 +312,28 @@ class _CommentListState extends State<CommentList> {
     if (target == position.pixels) return KeyEventResult.ignored;
     _scroll.jumpTo(target);
     return KeyEventResult.handled;
+  }
+
+  Widget _replyFooter(String id) {
+    final thread = _threads[id]!;
+    if (thread.busy) return const LinearProgressIndicator(minHeight: 2);
+    if (thread.failed || thread.cursor.isNotEmpty) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: () => _loadReplies(id),
+          icon: Icon(
+            thread.failed ? Icons.refresh : Icons.expand_more,
+            size: 18,
+          ),
+          style: TextButton.styleFrom(foregroundColor: V3.textSecondary),
+          label: Text(
+            thread.failed ? '${tr('回复加载失败')} · ${tr('重试')}' : tr('查看更多回复'),
+          ),
+        ),
+      );
+    }
+    return Text(tr('暂无回复'), style: const TextStyle(color: V3.textSecondary));
   }
 
   Widget _footer() {
@@ -261,12 +372,20 @@ class _CommentListState extends State<CommentList> {
 }
 
 class _CommentRow extends StatelessWidget {
-  const _CommentRow(this.item, {required this.showScore});
+  const _CommentRow(
+    this.item, {
+    required this.showScore,
+    this.toggle,
+    this.expanded = false,
+  });
+  final VoidCallback? toggle;
+  final bool expanded;
   final DramaComment item;
   final bool showScore;
 
   @override
   Widget build(BuildContext context) {
+    final author = item.author.isEmpty ? tr('红果用户') : item.author;
     final timestamp = item.timestamp < 100000000000
         ? item.timestamp * 1000
         : item.timestamp;
@@ -281,7 +400,9 @@ class _CommentRow extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                item.author.isEmpty ? tr('红果用户') : item.author,
+                item.replyTo.isEmpty
+                    ? author
+                    : tr('{0} 回复 {1}', [author, item.replyTo]),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -320,17 +441,25 @@ class _CommentRow extends StatelessWidget {
                 color: V3.textTertiary,
               ),
               Text('${item.likes}'),
-              if (item.replies > 0) ...[
-                const Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  size: 14,
-                  color: V3.textTertiary,
-                ),
-                Text('${item.replies}'),
-              ],
             ],
           ),
         ),
+        if (toggle != null)
+          TextButton.icon(
+            onPressed: toggle,
+            style: TextButton.styleFrom(foregroundColor: V3.textSecondary),
+            icon: Icon(
+              expanded ? Icons.expand_less : Icons.expand_more,
+              size: 18,
+            ),
+            label: Text(
+              expanded
+                  ? tr('收起回复')
+                  : item.replies == 1
+                  ? tr('展开 1 条回复')
+                  : tr('展开 {0} 条回复', [item.replies]),
+            ),
+          ),
       ],
     );
   }
